@@ -1,0 +1,6 @@
+# The PlonkFlash server's dependencies, pinned. Bump on purpose (the monthly check).
+fastapi==0.165.0
+uvicorn==0.55.0
+python-multipart==0.0.34   # FastAPI's form/file uploads (the publish API)
+jinja2==3.1.6              # the pages
+cryptography==50.0.2       # checks release signatures (ECDSA P-256)

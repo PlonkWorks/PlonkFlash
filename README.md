@@ -4,20 +4,37 @@ One home for flashing and updating PlonkWorks firmware: a public web flasher at
 `flash.plonklab.com` (public projects for everyone, private ones per user) and signed
 over-the-air updates from `ota.plonklab.com`, served from grendle.
 
-The plan is in [`docs/PLAN.md`](docs/PLAN.md). This replaces the old Forgejo PlonkFlash fork,
-which keeps running at `flash.plonk.lab` until it's retired.
+The plan is in [`docs/PLAN.md`](docs/PLAN.md); its dated updates at the top set the current
+order (the web flasher first). This replaces the old Forgejo PlonkFlash fork, which keeps
+running at `flash.plonk.lab` until it's retired.
 
-## What's here so far (Phase 2: signing and the manifest)
+## What's here
 
 | Path | What it is |
 |---|---|
+| `server/` | **The web app** (FastAPI + SQLite): project pages with the Flash button, release files, the publish API, `/healthz` |
+| `server/app/publish.py` | What a release must pass before it's stored: token, signature, format, project + chip + board, images, newer version |
+| `server/app/admin.py` | `plonkflash-admin`: registering projects by hand |
+| `server/app/static/vendor/` | esp-web-tools, served from here instead of a CDN (with its licences) |
+| `plonkmanifest/` | The manifest's rules, shared by the server and `tools/plonk-release` so they can't disagree |
+| `tools/plonk-release` | Makes, signs and checks manifests. Standard library + `openssl` only, so it's safe in the signing job. |
 | [`docs/MANIFEST.md`](docs/MANIFEST.md) | The signed release manifest: every field, the signature, what a device checks |
 | [`docs/KEYS.md`](docs/KEYS.md) | The two release keys, where each half lives, how to make and rotate them |
-| `tools/plonk-release` | Makes, signs and checks manifests. Standard library + `openssl` only, so it's safe to run in the signing job. |
-| `tests/vectors/` | Fixed signed examples and broken copies, checked here and on the device |
-| `keys/` | The public release keys (once made) |
+| `tests/` | Everything above, including the test vectors that PlonkOTA checks too |
+| `keys/` | The public release keys |
+
+## Running it locally
 
 ```bash
-tools/plonk-release --help
-python3 -m pytest -q          # needs: pip install -r requirements-dev.txt
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+
+# The server, with the test-vector key trusted (for trying pages, never for real releases):
+export PLONKFLASH_DATA_DIR=/tmp/plonkflash PLONKFLASH_PUBLISH_TOKEN=dev-token \
+       PLONKFLASH_TRUSTED_KEYS=$PWD/tests/vectors/test-signing.pub.pem PYTHONPATH=$PWD:$PWD/server
+.venv/bin/python -m app.admin project add --id plonkwave --name PlonkWave --chip ESP32-S3 --board m5stack-cores3
+.venv/bin/python -m uvicorn --factory app.main:create_app --app-dir server --port 8765
 ```
+
+**Never flash a test-vector release onto a board.** Its "factory.bin" is a 52-byte text file;
+written at 0x0 it overwrites the bootloader, and the board then needs a proper flash over USB.
