@@ -1,0 +1,89 @@
+name: ci
+
+# The pre-merge gate, on pull requests only (house pattern: a merge re-pushes code the PR
+# already tested). No secrets, read-only token: this workflow only tests.
+#
+# The tests run everywhere this code actually runs:
+#
+#   job            OS                        Python   OpenSSL  why
+#   runner (3.12)  GitHub's Ubuntu 24.04     3.12     3.0      the release "sign" job runs here, with
+#                                                              the runner's own python3 and openssl
+#   runner (3.14)  GitHub's Ubuntu 24.04     3.14     3.0      Odin's Python (keygen runs there)
+#   debian13       Debian 13 container       3.13     3.5      grendle's OS (the server, from Phase 4)
+#
+# GitHub has no Debian runners, so Debian 13 runs as a container on the Ubuntu runner,
+# pinned by digest. Actions and images are pinned (a tag can be moved, a digest can't);
+# the comment after each says which release it is. This repo is public: never add
+# pull_request_target.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  runner:
+    name: runner (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the test dependencies (pinned)
+        run: pip install --quiet -r requirements-dev.txt
+
+      - name: Which openssl the tool will call
+        run: openssl version
+
+      - name: Tests (the release tool and the test vectors)
+        run: python -m pytest -q
+
+  debian13:
+    name: Debian 13 (as on grendle)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # trixie, pinned 2026-11-29
+    steps:
+      - name: Debian's own python3 and openssl, as grendle has them
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              python3 python3-venv openssl ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Debian marks its Python as "externally managed", so the pinned test dependencies go
+      # into a virtual environment instead of the system.
+      - name: Install the test dependencies (pinned) into a venv
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet -r requirements-dev.txt
+
+      - name: Versions under test
+        run: |
+          openssl version
+          python3 --version
+
+      - name: Tests (the release tool and the test vectors)
+        run: /tmp/venv/bin/python -m pytest -q

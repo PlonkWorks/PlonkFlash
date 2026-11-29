@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""
+plonk-release: make, sign and check PlonkFlash release manifests (docs/MANIFEST.md).
+
+    plonk-release keygen        --out-dir DIR --name NAME
+    plonk-release make-manifest --project P --version X.Y.Z --chip C --board B
+                                --ota firmware.bin --factory factory.bin [--notes TEXT]
+                                [--source-repo O/R --source-commit SHA --source-run-id N]
+                                [--released YYYY-MM-DDTHH:MM:SSZ] --out manifest.json
+    plonk-release sign          --manifest manifest.json --out manifest.sig
+                                (--key-file private.pem | --key-env VAR) --pubkey current.pub.pem
+    plonk-release verify        --manifest manifest.json --sig manifest.sig --pubkey A.pub.pem
+                                [--pubkey B.pub.pem] [--ota firmware.bin] [--factory factory.bin]
+    plonk-release fingerprint   PUBKEY.pem
+
+Why only the Python standard library and the `openssl` command: `sign` runs in the release
+"sign" job, which holds the signing key and must not run any third-party code. Python and
+openssl both come with the runner image.
+
+Exit codes: 0 = done / valid, 1 = refused (invalid, bad signature, mismatch), 2 = usage error.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+SCHEMA = 1
+
+# --- the rules from docs/MANIFEST.md --------------------------------------------------------
+PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")  # no leading zeros, no suffix
+CHIP_RE = re.compile(r"^ESP32(-[A-Z0-9]+)?$")
+BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
+RELEASED_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+NOTES_MAX = 1000
+
+REQUIRED = ["schema", "project", "version", "chip", "board", "released", "ota", "factory"]
+OPTIONAL = ["source", "notes"]
+FIELD_ORDER = REQUIRED + OPTIONAL          # the order make-manifest writes them in
+IMAGE_FIELDS = ["url", "size", "sha256"]
+SOURCE_FIELDS = ["repo", "commit", "run_id"]
+
+DEFAULT_OTA_BASE = "https://ota.plonklab.com"
+DEFAULT_FACTORY_BASE = "https://flash.plonklab.com"
+
+
+class Refused(Exception):
+    """Something is invalid or doesn't verify. The message says what, in plain words."""
+
+
+# --- helpers --------------------------------------------------------------------------------
+def openssl(*args, input_bytes=None):
+    """Run openssl; return its stdout. Raise Refused with openssl's own message on failure."""
+    result = subprocess.run(["openssl", *args], input=input_bytes, capture_output=True)
+    if result.returncode != 0:
+        raise Refused(f"openssl {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def is_whole_number(value):
+    # bool is an int in Python; True must not count as a size of 1.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def file_size_and_sha256(path):
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return size, digest.hexdigest()
+
+
+def manifest_bytes(manifest):
+    """The one way make-manifest serializes: fixed field order, 2-space indent, final newline."""
+    ordered = {key: manifest[key] for key in FIELD_ORDER if key in manifest}
+    return (json.dumps(ordered, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+# --- validation -----------------------------------------------------------------------------
+def problems_in(manifest):
+    """Every way this manifest breaks docs/MANIFEST.md, as a list of sentences (empty = valid)."""
+    if not isinstance(manifest, dict):
+        return ["the manifest must be a JSON object"]
+    problems = []
+    for key in REQUIRED:
+        if key not in manifest:
+            problems.append(f"missing field '{key}'")
+    for key in manifest:
+        if key not in FIELD_ORDER:
+            problems.append(f"unknown field '{key}' (a typo would end up signed)")
+
+    def check(key, ok, rule):
+        if key in manifest and not ok(manifest[key]):
+            problems.append(f"'{key}' is {manifest[key]!r}: {rule}")
+
+    check("schema", lambda v: is_whole_number(v) and v == SCHEMA, f"must be the number {SCHEMA}")
+    check("project", lambda v: isinstance(v, str) and PROJECT_RE.fullmatch(v), "1-32 of a-z 0-9 -")
+    check("version", lambda v: isinstance(v, str) and VERSION_RE.fullmatch(v),
+          "must be MAJOR.MINOR.PATCH, plain numbers (like 1.2.3)")
+    check("chip", lambda v: isinstance(v, str) and CHIP_RE.fullmatch(v), "like ESP32 or ESP32-S3")
+    check("board", lambda v: isinstance(v, str) and BOARD_RE.fullmatch(v), "1-48 of a-z 0-9 -")
+    check("released", lambda v: isinstance(v, str) and RELEASED_RE.fullmatch(v) and _is_real_time(v),
+          "must be UTC like 2026-12-05T21:14:00Z")
+    check("notes", lambda v: isinstance(v, str) and len(v) <= NOTES_MAX, f"text, at most {NOTES_MAX} characters")
+
+    for image in ("ota", "factory"):
+        if image in manifest:
+            problems += [f"'{image}': {p}" for p in _image_problems(manifest[image])]
+    if "source" in manifest:
+        problems += [f"'source': {p}" for p in _source_problems(manifest["source"])]
+    return problems
+
+
+def _is_real_time(text):
+    try:
+        datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+        return True
+    except ValueError:
+        return False            # matches the pattern but isn't a real date, like month 13
+
+
+def _image_problems(image):
+    if not isinstance(image, dict):
+        return ["must be an object with url, size and sha256"]
+    problems = [f"missing '{k}'" for k in IMAGE_FIELDS if k not in image]
+    problems += [f"unknown field '{k}'" for k in image if k not in IMAGE_FIELDS]
+    if "url" in image and not (isinstance(image["url"], str) and image["url"].startswith("https://")):
+        problems.append(f"url {image['url']!r} must start with https://")
+    if "size" in image and not (is_whole_number(image["size"]) and image["size"] > 0):
+        problems.append(f"size {image['size']!r} must be a whole number above 0")
+    if "sha256" in image and not (isinstance(image["sha256"], str) and SHA256_RE.fullmatch(image["sha256"])):
+        problems.append(f"sha256 {image['sha256']!r} must be 64 lower-case hex digits")
+    return problems
+
+
+def _source_problems(source):
+    if not isinstance(source, dict):
+        return ["must be an object with repo, commit and run_id"]
+    problems = [f"missing '{k}'" for k in SOURCE_FIELDS if k not in source]
+    problems += [f"unknown field '{k}'" for k in source if k not in SOURCE_FIELDS]
+    if "repo" in source and not (isinstance(source["repo"], str) and REPO_RE.fullmatch(source["repo"])):
+        problems.append(f"repo {source['repo']!r} must look like Owner/Name")
+    if "commit" in source and not (isinstance(source["commit"], str) and COMMIT_RE.fullmatch(source["commit"])):
+        problems.append(f"commit {source['commit']!r} must be 40 lower-case hex digits")
+    if "run_id" in source and not (is_whole_number(source["run_id"]) and source["run_id"] > 0):
+        problems.append(f"run_id {source['run_id']!r} must be a whole number above 0")
+    return problems
+
+
+def load_manifest(path):
+    """Read manifest.json; return (exact bytes, parsed). Refused if it isn't valid JSON."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        return raw, json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise Refused(f"{path} isn't valid UTF-8 JSON: {e}")
+
+
+# --- keys -----------------------------------------------------------------------------------
+def fingerprint(pubkey_path):
+    """SHA-256 of the key's DER SubjectPublicKeyInfo. Also refuses anything that isn't P-256."""
+    text = openssl("pkey", "-pubin", "-in", pubkey_path, "-noout", "-text").decode()
+    if "prime256v1" not in text and "P-256" not in text:
+        raise Refused(f"{pubkey_path} is not a P-256 public key")
+    der = openssl("pkey", "-pubin", "-in", pubkey_path, "-outform", "DER")
+    return "SHA256:" + hashlib.sha256(der).hexdigest()
+
+
+def signature_ok(manifest_path, sig_path, pubkey_path):
+    """True only if openssl says the signature over the manifest's exact bytes is valid."""
+    result = subprocess.run(
+        ["openssl", "dgst", "-sha256", "-verify", pubkey_path, "-signature", sig_path, manifest_path],
+        capture_output=True)
+    return result.returncode == 0 and b"Verified OK" in result.stdout
+
+
+# --- commands -------------------------------------------------------------------------------
+def cmd_keygen(a):
+    private = os.path.join(a.out_dir, a.name + ".pem")
+    public = os.path.join(a.out_dir, a.name + ".pub.pem")
+    for path in (private, public):
+        if os.path.exists(path):
+            raise Refused(f"{path} already exists: not overwriting a key")
+    os.makedirs(a.out_dir, exist_ok=True)
+    old_umask = os.umask(0o077)               # the private key is never readable by anyone else
+    try:
+        openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+                "-pkeyopt", "ec_param_enc:named_curve", "-out", private)
+    finally:
+        os.umask(old_umask)
+    os.chmod(private, 0o600)
+    openssl("pkey", "-in", private, "-pubout", "-out", public)
+    print(f"private key: {private}  (mode 600; keep it secret)")
+    print(f"public key:  {public}")
+    print(f"fingerprint: {fingerprint(public)}")
+
+
+def cmd_make_manifest(a):
+    manifest = {"schema": SCHEMA, "project": a.project, "version": a.version, "chip": a.chip,
+                "board": a.board,
+                "released": a.released or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    for key, path, base, filename in (("ota", a.ota, a.ota_base, "firmware.bin"),
+                                      ("factory", a.factory, a.factory_base, "factory.bin")):
+        size, sha = file_size_and_sha256(path)
+        manifest[key] = {"url": f"{base.rstrip('/')}/files/{a.project}/{a.version}/{filename}",
+                         "size": size, "sha256": sha}
+    source_given = [a.source_repo, a.source_commit, a.source_run_id]
+    if any(v is not None for v in source_given):
+        if not all(v is not None for v in source_given):
+            raise Refused("--source-repo, --source-commit and --source-run-id go together")
+        manifest["source"] = {"repo": a.source_repo, "commit": a.source_commit, "run_id": a.source_run_id}
+    if a.notes is not None:
+        manifest["notes"] = a.notes
+
+    problems = problems_in(manifest)
+    if problems:
+        raise Refused("not writing an invalid manifest:\n  - " + "\n  - ".join(problems))
+    with open(a.out, "wb") as f:
+        f.write(manifest_bytes(manifest))
+    print(f"wrote {a.out}: {a.project} {a.version} for {a.chip} / {a.board}")
+
+
+def cmd_sign(a):
+    _, manifest = load_manifest(a.manifest)
+    problems = problems_in(manifest)
+    if problems:
+        raise Refused("not signing an invalid manifest:\n  - " + "\n  - ".join(problems))
+
+    # The key comes from a file, or from an environment variable (the CI secret). From the
+    # environment it's written to a private temp folder for openssl and removed straight after.
+    with tempfile.TemporaryDirectory(prefix="plonk-sign-") as private_dir:   # mode 700
+        if a.key_env:
+            pem = os.environ.get(a.key_env, "")
+            if "PRIVATE KEY-----" not in pem:
+                raise Refused(f"environment variable {a.key_env} doesn't hold a PEM private key")
+            key_file = os.path.join(private_dir, "key.pem")
+            fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(pem if pem.endswith("\n") else pem + "\n")
+        else:
+            key_file = a.key_file
+        openssl("dgst", "-sha256", "-sign", key_file, "-out", a.out, a.manifest)
+
+    # Check our own signature against the COMMITTED public key, not one derived from the
+    # secret. A swapped secret then fails here instead of producing a release nobody can install.
+    if not signature_ok(a.manifest, a.out, a.pubkey):
+        os.remove(a.out)
+        raise Refused(f"the new signature does NOT verify with {a.pubkey}: wrong key? "
+                      f"Removed {a.out}.")
+    print(f"signed {a.manifest} -> {a.out}; verified with {a.pubkey} ({fingerprint(a.pubkey)})")
+
+
+def cmd_verify(a):
+    raw, manifest = load_manifest(a.manifest)
+    verified_by = next((k for k in a.pubkey if signature_ok(a.manifest, a.sig, k)), None)
+    if verified_by is None:
+        raise Refused(f"signature does NOT verify with any of: {', '.join(a.pubkey)}")
+    problems = problems_in(manifest)
+    if problems:
+        raise Refused("signature is valid, but the manifest breaks the format:\n  - " + "\n  - ".join(problems))
+    for key, path in (("ota", a.ota), ("factory", a.factory)):
+        if path:
+            size, sha = file_size_and_sha256(path)
+            want = manifest[key]
+            if size != want["size"] or sha != want["sha256"]:
+                raise Refused(f"{path} doesn't match '{key}': size {size} vs {want['size']}, "
+                              f"sha256 {sha} vs {want['sha256']}")
+    print(f"valid: {manifest['project']} {manifest['version']} for {manifest['chip']} / {manifest['board']}, "
+          f"signed by {verified_by} ({fingerprint(verified_by)})"
+          + ("; image files match" if (a.ota or a.factory) else ""))
+
+
+def cmd_fingerprint(a):
+    print(fingerprint(a.pubkey))
+
+
+# --- command line ---------------------------------------------------------------------------
+def build_parser():
+    p = argparse.ArgumentParser(prog="plonk-release", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="command", required=True)
+
+    k = sub.add_parser("keygen", help="make a P-256 key pair")
+    k.add_argument("--out-dir", required=True)
+    k.add_argument("--name", required=True, help="e.g. release-current -> release-current.pem / .pub.pem")
+    k.set_defaults(run=cmd_keygen)
+
+    m = sub.add_parser("make-manifest", help="write manifest.json for a build")
+    for flag in ("--project", "--version", "--chip", "--board", "--ota", "--factory", "--out"):
+        m.add_argument(flag, required=True)
+    m.add_argument("--notes")
+    m.add_argument("--released", help="default: now, in UTC")
+    m.add_argument("--ota-base", default=DEFAULT_OTA_BASE)
+    m.add_argument("--factory-base", default=DEFAULT_FACTORY_BASE)
+    m.add_argument("--source-repo")
+    m.add_argument("--source-commit")
+    m.add_argument("--source-run-id", type=int)
+    m.set_defaults(run=cmd_make_manifest)
+
+    s = sub.add_parser("sign", help="sign manifest.json, then check it against the committed public key")
+    s.add_argument("--manifest", required=True)
+    s.add_argument("--out", required=True)
+    key = s.add_mutually_exclusive_group(required=True)
+    key.add_argument("--key-file")
+    key.add_argument("--key-env", help="name of an environment variable holding the PEM key")
+    s.add_argument("--pubkey", required=True, help="the COMMITTED public key it must verify with")
+    s.set_defaults(run=cmd_sign)
+
+    v = sub.add_parser("verify", help="check a manifest and its signature (and optionally the images)")
+    v.add_argument("--manifest", required=True)
+    v.add_argument("--sig", required=True)
+    v.add_argument("--pubkey", required=True, action="append", help="repeat for current + next")
+    v.add_argument("--ota")
+    v.add_argument("--factory")
+    v.set_defaults(run=cmd_verify)
+
+    f = sub.add_parser("fingerprint", help="print a public key's fingerprint")
+    f.add_argument("pubkey")
+    f.set_defaults(run=cmd_fingerprint)
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)      # argparse exits with 2 on usage errors
+    try:
+        args.run(args)
+        return 0
+    except Refused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"refused: {e.filename}: no such file", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

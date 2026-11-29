@@ -1,0 +1,28 @@
+{
+  "about": "Signature test vectors for PlonkFlash manifests (docs/MANIFEST.md). Each case: verify 'manifest' against 'signature' with each key in 'pubkeys'; 'expect' is the only correct outcome. Python checks these in tests/test_vectors.py; PlonkOTA's device tests check the same files.",
+  "signing_key_fingerprint": "SHA256:5c94de5b323ac57b1a38746fd7089917bf81119fe91d784afb7f7bc0196dea34",
+  "cases": [
+    { "name": "valid",
+      "manifest": "manifest.json", "signature": "manifest.sig",
+      "pubkeys": ["test-signing.pub.pem"], "expect": "valid" },
+    { "name": "valid when the signing key is the second of two (current + next slots)",
+      "manifest": "manifest.json", "signature": "manifest.sig",
+      "pubkeys": ["test-other.pub.pem", "test-signing.pub.pem"], "expect": "valid" },
+    { "name": "wrong key",
+      "manifest": "manifest.json", "signature": "manifest.sig",
+      "pubkeys": ["test-other.pub.pem"], "expect": "invalid" },
+    { "name": "version changed 1.2.3 -> 1.2.2 after signing",
+      "manifest": "manifest-version-changed.json", "signature": "manifest.sig",
+      "pubkeys": ["test-signing.pub.pem"], "expect": "invalid" },
+    { "name": "one whitespace byte added (same JSON meaning, different bytes)",
+      "manifest": "manifest-extra-space.json", "signature": "manifest.sig",
+      "pubkeys": ["test-signing.pub.pem"], "expect": "invalid" },
+    { "name": "one bit of the signature flipped",
+      "manifest": "manifest.json", "signature": "manifest-sig-bitflip.sig",
+      "pubkeys": ["test-signing.pub.pem"], "expect": "invalid" }
+  ],
+  "images": {
+    "firmware.bin": { "size": 49, "sha256": "c0c0f548bf5b88c3749c379b6a2b72fa73fa70611bc8f180fcdbee8c5550e09f" },
+    "factory.bin":  { "size": 52, "sha256": "61efe12a0e29272a91d6759d629718a498cf8b418b18001fc0bcfaa35c59ea39" }
+  }
+}
