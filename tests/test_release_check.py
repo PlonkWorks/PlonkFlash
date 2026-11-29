@@ -1,0 +1,170 @@
+"""
+tools/release_check.py: the check job's provenance rules (against a fake GitHub API), and the
+manifest it writes (which must then sign and verify like any other).
+"""
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+
+import pytest
+
+from conftest import ROOT
+
+spec = importlib.util.spec_from_file_location("release_check", ROOT / "tools" / "release_check.py")
+release_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release_check)
+
+MAIN = "a" * 40
+OLD = "b" * 40
+RUN = 4242
+
+
+class FakeApi:
+    """Answers the three calls check_provenance makes, from dicts the test can break."""
+
+    def __init__(self, run, main_sha=MAIN, artifacts=None):
+        self.run, self.main_sha = run, main_sha
+        self.artifacts = artifacts if artifacts is not None else [{"name": "release", "expired": False}]
+
+    def get_json(self, path):
+        if path == f"/repos/PlonkWorks/PlonkWave/actions/runs/{RUN}":
+            return self.run
+        if path == "/repos/PlonkWorks/PlonkWave/branches/main":
+            return {"commit": {"sha": self.main_sha}}
+        if path == f"/repos/PlonkWorks/PlonkWave/actions/runs/{RUN}/artifacts":
+            return {"artifacts": self.artifacts}
+        raise AssertionError(f"unexpected API call {path}")
+
+
+GOOD_RUN = {"repository": {"full_name": "PlonkWorks/PlonkWave"}, "path": ".github/workflows/release.yml",
+            "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success",
+            "head_sha": MAIN, "display_title": "Merge pull request #9 from PlonkWorks/develop"}
+
+
+def run_with(**changes):
+    run = copy.deepcopy(GOOD_RUN)
+    run.update(changes)
+    return run
+
+
+# --- provenance --------------------------------------------------------------------------------
+def test_a_successful_release_build_of_main_as_it_is_now_passes():
+    facts = release_check.check_provenance(FakeApi(GOOD_RUN), "PlonkWave", RUN)
+    assert facts["head_sha"] == MAIN and facts["artifact"] == "release"
+
+
+def test_the_workflow_path_may_carry_a_ref_suffix():
+    run = run_with(path=".github/workflows/release.yml@refs/heads/main")
+    assert release_check.check_provenance(FakeApi(run), "PlonkWave", RUN)["head_sha"] == MAIN
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"repository": {"full_name": "PlonkWorks/Other"}}, "another repo"),
+    ({"path": ".github/workflows/ci.yml"}, "not the release workflow"),
+    ({"event": "pull_request"}, "not a push to main"),
+    ({"event": "workflow_dispatch"}, "not a push to main"),
+    ({"head_branch": "feat/evil"}, "not main"),
+    ({"conclusion": "failure"}, "hasn't succeeded"),
+    ({"status": "in_progress", "conclusion": None}, "hasn't succeeded"),
+    ({"head_sha": OLD}, "main is now"),
+])
+def test_anything_else_is_refused_before_download(change, why):
+    with pytest.raises(release_check.Refused, match=why):
+        release_check.check_provenance(FakeApi(run_with(**change)), "PlonkWave", RUN)
+
+
+def test_an_older_release_run_cant_be_replayed_once_main_moves_on():
+    with pytest.raises(release_check.Refused, match="main is now"):
+        release_check.check_provenance(FakeApi(GOOD_RUN, main_sha=OLD), "PlonkWave", RUN)
+
+
+@pytest.mark.parametrize("artifacts, why", [
+    ([], "no single artifact"),
+    ([{"name": "release", "expired": False}, {"name": "release", "expired": False}], "no single artifact"),
+    ([{"name": "other", "expired": False}], "no single artifact"),
+    ([{"name": "release", "expired": True}], "expired"),
+])
+def test_the_release_artifact_must_be_there_once_and_unexpired(artifacts, why):
+    with pytest.raises(release_check.Refused, match=why):
+        release_check.check_provenance(FakeApi(GOOD_RUN, artifacts=artifacts), "PlonkWave", RUN)
+
+
+def test_a_repo_not_in_projects_json_is_refused():
+    with pytest.raises(release_check.Refused, match="isn't in ci/projects.json"):
+        release_check.check_provenance(FakeApi(GOOD_RUN), "SomethingElse", RUN)
+
+
+def test_the_command_line_refuses_odd_repo_names():
+    assert release_check.main(["provenance", "--repo", "../x", "--run-id", "1"], api=FakeApi(GOOD_RUN)) == 1
+
+
+def test_the_command_line_prints_outputs_for_github(capsys):
+    assert release_check.main(["provenance", "--repo", "PlonkWave", "--run-id", str(RUN)], api=FakeApi(GOOD_RUN)) == 0
+    assert capsys.readouterr().out.splitlines() == [f"head_sha={MAIN}", "artifact=release"]
+
+
+# --- the manifest ------------------------------------------------------------------------------
+@pytest.fixture
+def build(tmp_path):
+    """What PlonkWave's release workflow uploads."""
+    images = tmp_path / "build"
+    images.mkdir()
+    (images / "firmware.bin").write_bytes(os.urandom(2048))
+    (images / "factory.bin").write_bytes(os.urandom(4096))
+    (images / "build-info.json").write_text(json.dumps(
+        {"project": "plonkwave", "version": "1.0.1", "commit": MAIN, "run_id": RUN, "notes": "First signed release."}))
+    return images
+
+
+def test_the_manifest_takes_chip_and_board_from_projects_json_and_records_the_source(build, tmp_path, tool):
+    facts = release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+    _, m = tool.load_manifest(tmp_path / "out" / "manifest.json")
+    assert tool.problems_in(m) == []
+    assert (m["project"], m["version"], m["chip"], m["board"]) == ("plonkwave", "1.0.1", "ESP32-S3", "m5stack-cores3")
+    assert m["source"] == {"repo": "PlonkWorks/PlonkWave", "commit": MAIN, "run_id": RUN}
+    assert m["notes"] == "First signed release."
+    assert m["factory"]["sha256"] == hashlib.sha256((build / "factory.bin").read_bytes()).hexdigest()
+    assert facts["factory"][1] == m["factory"]["sha256"]
+
+
+def test_the_written_manifest_signs_and_verifies_end_to_end(build, tmp_path, run):
+    release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+    keys = tmp_path / "keys"
+    assert run("keygen", "--out-dir", keys, "--name", "k") == 0
+    m, sig = tmp_path / "out" / "manifest.json", tmp_path / "out" / "manifest.sig"
+    assert run("sign", "--manifest", m, "--out", sig, "--key-file", keys / "k.pem", "--pubkey", keys / "k.pub.pem") == 0
+    assert run("verify", "--manifest", m, "--sig", sig, "--pubkey", keys / "k.pub.pem",
+               "--ota", build / "firmware.bin", "--factory", build / "factory.bin") == 0
+
+
+@pytest.mark.parametrize("info_change, why", [
+    ({"commit": OLD}, "the API says"),
+    ({"project": "freebird"}, "expected 'plonkwave'"),
+    ({"version": "1.0.1-rc1"}, "MAJOR.MINOR.PATCH"),
+    ({"version": 101}, "MAJOR.MINOR.PATCH"),
+    ({"notes": ["not", "text"]}, "notes must be text"),
+])
+def test_build_info_that_disagrees_is_refused(build, tmp_path, info_change, why):
+    info = json.loads((build / "build-info.json").read_text())
+    info.update(info_change)
+    (build / "build-info.json").write_text(json.dumps(info))
+    with pytest.raises(release_check.Refused, match=why):
+        release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+
+
+def test_a_missing_or_symlinked_image_is_refused(build, tmp_path):
+    (build / "factory.bin").unlink()
+    with pytest.raises(release_check.Refused, match="factory.bin"):
+        release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+    (build / "factory.bin").symlink_to(build / "firmware.bin")
+    with pytest.raises(release_check.Refused, match="factory.bin"):
+        release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+
+
+def test_the_approver_sees_version_commit_and_both_hashes(build, tmp_path):
+    facts = release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+    text = release_check.summary_markdown("PlonkWave", facts)
+    assert "**1.0.1**" in text and MAIN[:7] in text and str(RUN) in text
+    assert facts["firmware"][1] in text and facts["factory"][1] in text
