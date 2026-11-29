@@ -1,0 +1,10 @@
+# Only what the image needs (see Dockerfile). Everything else stays out, especially anything
+# that could hold a secret or a private key.
+*
+!Dockerfile
+!server/requirements.txt
+!server/app/
+!plonkmanifest/
+!keys/release-current.pub.pem
+!keys/release-next.pub.pem
+**/__pycache__

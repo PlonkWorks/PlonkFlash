@@ -36,5 +36,13 @@ export PLONKFLASH_DATA_DIR=/tmp/plonkflash PLONKFLASH_PUBLISH_TOKEN=dev-token \
 .venv/bin/python -m uvicorn --factory app.main:create_app --app-dir server --port 8765
 ```
 
+## Deploying
+
+grendle runs it: `Dockerfile` builds the image (Python 3.13 on Debian 13, uid/gid 10001, only
+the public keys inside) and `deploy/compose.yml` runs it next to Caddy, read-only, with no
+capabilities, listening on `127.0.0.1:8100` only. The install script lives in **plonklab-ops**
+(`tools/grendle/plonkflash-install-*.sh`): it builds a pinned commit of this repo, so what runs
+is always a known commit.
+
 **Never flash a test-vector release onto a board.** Its "factory.bin" is a 52-byte text file;
 written at 0x0 it overwrites the bootloader, and the board then needs a proper flash over USB.
