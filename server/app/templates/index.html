@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block main %}
+  <h1>Flash a PlonkWorks device</h1>
+  <p class="lede">Pick a project, plug the board into this computer over USB, and press Flash.</p>
+
+  {% if projects %}
+  <ul class="cards">
+    {% for p in projects %}
+    <li class="card">
+      <a href="/p/{{ p.id }}">
+        <h2>{{ p.name }}</h2>
+        <p>{{ p.description }}</p>
+        <p class="meta">
+          {% if p.stable_version %}<span class="chip">v{{ p.stable_version }}</span>{% else %}<span class="chip off">no release yet</span>{% endif %}
+          <span>{{ p.chip }} · {{ p.board }}</span>
+        </p>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">Nothing to flash yet.</p>
+  {% endif %}
+{% endblock %}

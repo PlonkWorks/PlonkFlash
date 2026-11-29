@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""
+release_check.py: the "check" job of sign.yml. It decides whether a firmware build may be signed
+BEFORE anyone is asked to approve it, then writes the manifest that gets signed.
+
+    release_check.py provenance --repo PlonkWave --run-id 123
+        Asks GitHub's API (not the build) about the run, and refuses unless ALL of these hold:
+          - the repo is in ci/projects.json
+          - the run is that repo's own release workflow (projects.json "workflow")
+          - it was triggered by a push to main, and it succeeded
+          - it built the commit that is main RIGHT NOW (an older run can't be replayed)
+          - it uploaded the release artifact (projects.json "artifact"), and that hasn't expired
+        Prints head_sha=... and artifact=... for $GITHUB_OUTPUT.
+
+    release_check.py manifest --repo PlonkWave --run-id 123 --head-sha SHA --images DIR --out DIR
+        After the artifact is downloaded into DIR: checks build-info.json agrees with what the API
+        said, then writes manifest.json with tools/plonk-release (chip and board from
+        projects.json, never from the build) and a summary table for the approver.
+
+Standard library only (plus tools/plonk-release): this runs next to the artifact of a build that
+ran third-party code, so it trusts nothing in that artifact beyond the two images it measures.
+
+Environment: GH_TOKEN (Actions: read on the firmware repo), GITHUB_API_URL (default
+https://api.github.com), GITHUB_STEP_SUMMARY (where the approver's table goes, if set).
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PROJECTS = ROOT / "ci" / "projects.json"
+TOOL = ROOT / "tools" / "plonk-release"
+OWNER = "PlonkWorks"
+
+sys.path.insert(0, str(ROOT))
+from plonkmanifest import VERSION_RE  # noqa: E402
+
+
+class Refused(Exception):
+    """Not signable. The message is what the approver (and the run log) will read."""
+
+
+# --- GitHub's API ----------------------------------------------------------------------------
+class Api:
+    """The few GitHub API calls this needs. Tests swap in a fake with the same get_json()."""
+
+    def __init__(self, token: str, base: str = "https://api.github.com"):
+        if not token:
+            raise Refused("no GH_TOKEN: the check job needs FIRMWARE_READ_TOKEN")
+        self.token = token
+        self.base = base.rstrip("/")
+
+    def get_json(self, path: str):
+        request = urllib.request.Request(self.base + path, headers={
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+
+
+def load_projects():
+    return json.loads(PROJECTS.read_text())["repos"]
+
+
+def project_for(repo: str) -> dict:
+    projects = load_projects()
+    if repo not in projects:
+        raise Refused(f"{repo} isn't in ci/projects.json: sign.yml only signs for "
+                      + ", ".join(sorted(projects)))
+    return projects[repo]
+
+
+# --- provenance ------------------------------------------------------------------------------
+def check_provenance(api, repo: str, run_id: int) -> dict:
+    """Refuse unless the run is a successful release build of main as it is now."""
+    cfg = project_for(repo)
+    full = f"{OWNER}/{repo}"
+    run = api.get_json(f"/repos/{full}/actions/runs/{run_id}")
+
+    def need(ok, why):
+        if not ok:
+            raise Refused(f"run {run_id} of {full} can't be signed: {why}")
+
+    need(run.get("repository", {}).get("full_name") == full, "it belongs to another repo")
+    # "path" can carry a ref suffix ("...release.yml@refs/heads/main"); the file is what counts.
+    need(run.get("path", "").split("@")[0] == cfg["workflow"],
+         f"it's {run.get('path')!r}, not the release workflow {cfg['workflow']}")
+    need(run.get("event") == "push", f"it was triggered by {run.get('event')!r}, not a push to main")
+    need(run.get("head_branch") == "main", f"it built {run.get('head_branch')!r}, not main")
+    need(run.get("status") == "completed" and run.get("conclusion") == "success",
+         f"it hasn't succeeded (status {run.get('status')}, conclusion {run.get('conclusion')})")
+
+    main_now = api.get_json(f"/repos/{full}/branches/main")["commit"]["sha"]
+    need(run.get("head_sha") == main_now,
+         f"it built {run.get('head_sha', '')[:7]}, but main is now {main_now[:7]} (sign the newest release run)")
+
+    artifacts = api.get_json(f"/repos/{full}/actions/runs/{run_id}/artifacts")["artifacts"]
+    found = [a for a in artifacts if a.get("name") == cfg["artifact"]]
+    need(len(found) == 1, f"it has no single artifact named {cfg['artifact']!r}")
+    need(not found[0].get("expired"), "its artifact has expired: re-run the release workflow")
+    return {"head_sha": run["head_sha"], "artifact": cfg["artifact"],
+            "title": (run.get("display_title") or "").strip()}
+
+
+# --- the manifest ----------------------------------------------------------------------------
+def sha256_of(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, out: pathlib.Path) -> dict:
+    cfg = project_for(repo)
+    for name in ("firmware.bin", "factory.bin", "build-info.json"):
+        path = images / name
+        if not path.is_file() or path.is_symlink():
+            raise Refused(f"the artifact has no regular file {name}")
+    info = json.loads((images / "build-info.json").read_text())
+    if info.get("commit") != head_sha:
+        raise Refused(f"build-info.json says commit {str(info.get('commit'))[:7]}, the API says {head_sha[:7]}")
+    if info.get("project") != cfg["project"]:
+        raise Refused(f"build-info.json says project {info.get('project')!r}, expected {cfg['project']!r}")
+    version = info.get("version", "")
+    if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
+        raise Refused(f"build-info.json version {version!r} isn't MAJOR.MINOR.PATCH")
+    notes = info.get("notes", "")
+    if not isinstance(notes, str):
+        raise Refused("build-info.json notes must be text")
+
+    out.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, str(TOOL), "make-manifest",
+            f"--project={cfg['project']}", f"--version={version}",
+            f"--chip={cfg['chip']}", f"--board={cfg['board']}",        # from projects.json, not the build
+            f"--ota={images / 'firmware.bin'}", f"--factory={images / 'factory.bin'}",
+            f"--source-repo={OWNER}/{repo}", f"--source-commit={head_sha}", f"--source-run-id={run_id}",
+            f"--out={out / 'manifest.json'}"]
+    if notes:
+        argv.append(f"--notes={notes[:1000]}")
+    result = subprocess.run(argv, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refused("plonk-release refused to make the manifest: " + result.stderr.strip())
+    return {"project": cfg["project"], "version": version, "chip": cfg["chip"], "board": cfg["board"],
+            "commit": head_sha, "run_id": run_id, "notes": notes,
+            "firmware": ((images / "firmware.bin").stat().st_size, sha256_of(images / "firmware.bin")),
+            "factory": ((images / "factory.bin").stat().st_size, sha256_of(images / "factory.bin"))}
+
+
+def summary_markdown(repo: str, m: dict) -> str:
+    """What the approver sees before pressing Approve."""
+    return "\n".join([
+        f"## Sign {repo} {m['version']}?",
+        "",
+        "The build passed every provenance check: the release workflow, a push to `main`, "
+        "a successful run, and the commit that is `main` right now.",
+        "",
+        "| | |", "|---|---|",
+        f"| Project | `{m['project']}` ({m['chip']} / {m['board']}) |",
+        f"| Version | **{m['version']}** |",
+        f"| Commit | [`{m['commit'][:7]}`](https://github.com/{OWNER}/{repo}/commit/{m['commit']}) |",
+        f"| Build run | [{m['run_id']}](https://github.com/{OWNER}/{repo}/actions/runs/{m['run_id']}) |",
+        f"| firmware.bin | {m['firmware'][0]:,} bytes, sha256 `{m['firmware'][1]}` |",
+        f"| factory.bin | {m['factory'][0]:,} bytes, sha256 `{m['factory'][1]}` |",
+        f"| Notes | {m['notes'] or '(none)'} |",
+        "",
+        "Approving signs exactly these two files, then publishes them to flash.plonklab.com.",
+    ]) + "\n"
+
+
+# --- command line ----------------------------------------------------------------------------
+def main(argv=None, api=None):
+    p = argparse.ArgumentParser(prog="release_check.py")
+    sub = p.add_subparsers(dest="command", required=True)
+    prov = sub.add_parser("provenance")
+    prov.add_argument("--repo", required=True)
+    prov.add_argument("--run-id", required=True, type=int)
+    man = sub.add_parser("manifest")
+    man.add_argument("--repo", required=True)
+    man.add_argument("--run-id", required=True, type=int)
+    man.add_argument("--head-sha", required=True)
+    man.add_argument("--images", required=True, type=pathlib.Path)
+    man.add_argument("--out", required=True, type=pathlib.Path)
+    args = p.parse_args(argv)
+    try:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.repo):
+            raise Refused(f"{args.repo!r} isn't a repo name")
+        if args.command == "provenance":
+            api = api or Api(os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+            facts = check_provenance(api, args.repo, args.run_id)
+            print(f"head_sha={facts['head_sha']}")
+            print(f"artifact={facts['artifact']}")
+        else:
+            if not re.fullmatch(r"[0-9a-f]{40}", args.head_sha):
+                raise Refused("--head-sha must be a full commit id")
+            facts = write_manifest(args.repo, args.run_id, args.head_sha, args.images, args.out)
+            text = summary_markdown(args.repo, facts)
+            summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary:
+                with open(summary, "a") as f:
+                    f.write(text)
+            print(text)
+        return 0
+    except Refused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

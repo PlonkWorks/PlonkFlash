@@ -1,0 +1,12 @@
+{
+  "about": "The firmware repos sign.yml will sign for, and only these. Each repo's release workflow builds on a push to main and uploads one artifact; sign.yml checks where that artifact came from before anyone is asked to approve. The project, chip and board must match the project registered on the server (plonkflash-admin), or the publish is refused there too. Adding a repo: the 4e onboarding skill.",
+  "repos": {
+    "PlonkWave": {
+      "project": "plonkwave",
+      "chip": "ESP32-S3",
+      "board": "m5stack-cores3",
+      "workflow": ".github/workflows/release.yml",
+      "artifact": "release"
+    }
+  }
+}

@@ -1,0 +1,106 @@
+# Releasing firmware through PlonkFlash
+
+How a firmware release gets from a merge to `flash.plonklab.com`, and the one-time setup behind
+it. The design (central signing) is in `docs/PLAN.md`, Update 1. The keys are in `docs/KEYS.md`.
+
+## A release, step by step
+
+```
+ firmware repo (e.g. PlonkWave)                PlonkFlash (this repo)                     grendle
+ ─────────────────────────────                 ──────────────────────                     ───────
+ 1. bump VERSION on develop,
+    merge develop -> main
+ 2. release.yml builds (no secrets):
+    firmware.bin, factory.bin, build-info.json
+    -> artifact "release"
+    and opens "🔏 Sign <Repo> x.y.z"  ──────▶  3. Aaron runs the command from the issue:
+                                                  gh workflow run sign.yml -R PlonkWorks/PlonkFlash \
+                                                     --ref main -f repo=<Repo> -f run_id=<id>
+                                               4. check   (env "check")   provenance via GitHub's API,
+                                                                          manifest, summary table
+                                               5. sign    (env "release") waits for Aaron's APPROVAL,
+                                                                          signs, verifies
+                                               6. publish (env "publish") ─── POST /api/v1/publish ──▶ 7. checks it all
+                                                                                                      again, stores it
+                                               8. "It's live": webflash.json shows the new version
+ 9. Kate closes the Sign issue
+```
+
+**What the check job refuses** (`tools/release_check.py`), before anyone is asked to approve:
+- a repo that isn't in `ci/projects.json`;
+- a run that isn't that repo's `release.yml`;
+- a run that wasn't a push to `main`;
+- a run that didn't succeed;
+- a run that **isn't of the commit that is `main` right now** (so an old build can't be replayed);
+- a missing or expired artifact;
+- a `build-info.json` that disagrees with GitHub's own record.
+
+The chip and board in the manifest come from `ci/projects.json`, never from the build.
+
+**What the approver sees:** the check job's summary, with project, version, commit, build run, and
+both images' sizes and sha256s. Approving signs exactly those two files.
+
+## One-time setup (done once per installation, by Aaron)
+
+**`sign.yml` has to be on `main`.** GitHub runs a manually started workflow from the branch you
+name with `--ref`. Every environment here only allows `main`, so this repo's `develop` must be
+merged to `main` before the first signing, and again whenever `sign.yml`, `tools/` or `keys/`
+change.
+
+PlonkFlash's three environments, all limited to the `main` branch:
+
+| Environment | Secret | What it's for |
+|---|---|---|
+| `check` | `FIRMWARE_READ_TOKEN` | Reads the firmware repos' runs and artifacts. **Actions: read** only. |
+| `release` | `PLONK_RELEASE_SIGNING_KEY` | The release key (`docs/KEYS.md`). Required reviewer: Aaron. |
+| `publish` | `PLONKFLASH_PUBLISH_TOKEN` | Lets the publish job upload. grendle has the same token in `secret.env`. |
+
+### `check` and `FIRMWARE_READ_TOKEN`
+
+1. **The token:** GitHub (as plonklab) → Settings → Developer settings → Fine-grained tokens →
+   Generate.
+   - Name: `plonkflash-sign-check`. Resource owner: **PlonkWorks**.
+   - Repository access: only the **firmware repos that release** (today: PlonkWave).
+   - Permissions: **Actions: Read-only** (Metadata: read is added automatically). Nothing else.
+   - Expiry: 1 year. Put a reminder in for renewing it.
+2. **The environment:** PlonkFlash → Settings → Environments → New environment → `check` →
+   Deployment branches: **Selected branches → `main`**. No reviewers.
+3. **The secret:** in `check`, add `FIRMWARE_READ_TOKEN` and paste the token.
+
+If leaked, this token can read firmware build logs and artifacts. The images are public on the
+site anyway.
+
+### `PLONKFLASH_PUBLISH_TOKEN` (GitHub and grendle)
+
+The same random token goes in two places, and its value is never shown on screen. Run this in
+**your own terminal on Odin** (grendle's `sudo` asks for your password):
+
+```bash
+umask 077
+TOKEN_FILE=$(mktemp)
+printf 'PLONKFLASH_PUBLISH_TOKEN=%s\n' "$(openssl rand -hex 32)" > "$TOKEN_FILE"
+
+# 1. GitHub: the "publish" environment's secret (read from stdin, never on screen)
+cut -d= -f2 "$TOKEN_FILE" | GH_TOKEN=$(gh auth token -u plonklab) \
+    gh secret set PLONKFLASH_PUBLISH_TOKEN --env publish -R PlonkWorks/PlonkFlash
+
+# 2. grendle: root-only secret.env, then recreate the app so it reads it
+scp -q "$TOKEN_FILE" grendle:pf-secret.env
+ssh -t grendle 'sudo install -m 600 -o root -g root ~/pf-secret.env /home/plonk/apps/plonkflash/secret.env \
+    && rm ~/pf-secret.env && cd ~/apps/plonkflash && sudo docker compose up -d --force-recreate'
+
+rm -f "$TOKEN_FILE"
+```
+
+Check it took: `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://flash.plonklab.com/api/v1/publish`
+answers **401** (a token is configured, and you didn't send it). **503** means the app didn't read it.
+
+**Rotating it** is the same commands. Both places get the new token at once.
+
+## Adding a firmware repo
+
+That's the onboarding skill (step 4e). In short:
+- the repo gets a `release.yml` like PlonkWave's;
+- it gets an entry in `ci/projects.json` and a `choice` option in `sign.yml`;
+- the project is registered on the server (`plonkflash-admin project add`);
+- `FIRMWARE_READ_TOKEN` gets access to that repo.

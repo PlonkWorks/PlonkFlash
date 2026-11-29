@@ -1,0 +1,24 @@
+{ 
+  "schema": 1,
+  "project": "plonkwave",
+  "version": "1.2.3",
+  "chip": "ESP32-S3",
+  "board": "m5stack-cores3",
+  "released": "2026-11-29T12:00:00Z",
+  "ota": {
+    "url": "https://ota.plonklab.com/files/plonkwave/1.2.3/firmware.bin",
+    "size": 49,
+    "sha256": "c0c0f548bf5b88c3749c379b6a2b72fa73fa70611bc8f180fcdbee8c5550e09f"
+  },
+  "factory": {
+    "url": "https://flash.plonklab.com/files/plonkwave/1.2.3/factory.bin",
+    "size": 52,
+    "sha256": "61efe12a0e29272a91d6759d629718a498cf8b418b18001fc0bcfaa35c59ea39"
+  },
+  "source": {
+    "repo": "PlonkWorks/PlonkWave",
+    "commit": "1a09af6c3f835751e1ac6b8480e6d760c192664e",
+    "run_id": 46227708982
+  },
+  "notes": "Test vector. Not a real release."
+}

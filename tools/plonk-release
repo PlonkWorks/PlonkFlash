@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""
+plonk-release: make, sign and check PlonkFlash release manifests (docs/MANIFEST.md).
+
+    plonk-release keygen        --out-dir DIR --name NAME
+    plonk-release make-manifest --project P --version X.Y.Z --chip C --board B
+                                --ota firmware.bin --factory factory.bin [--notes TEXT]
+                                [--source-repo O/R --source-commit SHA --source-run-id N]
+                                [--released YYYY-MM-DDTHH:MM:SSZ] --out manifest.json
+    plonk-release sign          --manifest manifest.json --out manifest.sig
+                                (--key-file private.pem | --key-env VAR) --pubkey current.pub.pem
+    plonk-release verify        --manifest manifest.json --sig manifest.sig --pubkey A.pub.pem
+                                [--pubkey B.pub.pem] [--ota firmware.bin] [--factory factory.bin]
+    plonk-release fingerprint   PUBKEY.pem
+
+Why only the Python standard library and the `openssl` command: `sign` runs in the release
+"sign" job, which holds the signing key and must not run any third-party code. Python and
+openssl both come with the runner image.
+
+Exit codes: 0 = done / valid, 1 = refused (invalid, bad signature, mismatch), 2 = usage error.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+# The manifest rules live in plonkmanifest/ (shared with the server). This file sits in
+# tools/, so put the repo root on the import path first.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from plonkmanifest import (  # noqa: E402
+    DEFAULT_FACTORY_BASE, DEFAULT_OTA_BASE, SCHEMA, manifest_bytes, problems_in,
+)
+
+
+class Refused(Exception):
+    """Something is invalid or doesn't verify. The message says what, in plain words."""
+
+
+# --- helpers --------------------------------------------------------------------------------
+def openssl(*args, input_bytes=None):
+    """Run openssl; return its stdout. Raise Refused with openssl's own message on failure."""
+    result = subprocess.run(["openssl", *args], input=input_bytes, capture_output=True)
+    if result.returncode != 0:
+        raise Refused(f"openssl {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def file_size_and_sha256(path):
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return size, digest.hexdigest()
+
+
+def load_manifest(path):
+    """Read manifest.json; return (exact bytes, parsed). Refused if it isn't valid JSON."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        return raw, json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise Refused(f"{path} isn't valid UTF-8 JSON: {e}")
+
+
+# --- keys -----------------------------------------------------------------------------------
+def fingerprint(pubkey_path):
+    """SHA-256 of the key's DER SubjectPublicKeyInfo. Also refuses anything that isn't P-256."""
+    text = openssl("pkey", "-pubin", "-in", pubkey_path, "-noout", "-text").decode()
+    if "prime256v1" not in text and "P-256" not in text:
+        raise Refused(f"{pubkey_path} is not a P-256 public key")
+    der = openssl("pkey", "-pubin", "-in", pubkey_path, "-outform", "DER")
+    return "SHA256:" + hashlib.sha256(der).hexdigest()
+
+
+def signature_ok(manifest_path, sig_path, pubkey_path):
+    """True only if openssl says the signature over the manifest's exact bytes is valid."""
+    result = subprocess.run(
+        ["openssl", "dgst", "-sha256", "-verify", pubkey_path, "-signature", sig_path, manifest_path],
+        capture_output=True)
+    return result.returncode == 0 and b"Verified OK" in result.stdout
+
+
+# --- commands -------------------------------------------------------------------------------
+def cmd_keygen(a):
+    private = os.path.join(a.out_dir, a.name + ".pem")
+    public = os.path.join(a.out_dir, a.name + ".pub.pem")
+    for path in (private, public):
+        if os.path.exists(path):
+            raise Refused(f"{path} already exists: not overwriting a key")
+    os.makedirs(a.out_dir, exist_ok=True)
+    old_umask = os.umask(0o077)               # the private key is never readable by anyone else
+    try:
+        openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+                "-pkeyopt", "ec_param_enc:named_curve", "-out", private)
+    finally:
+        os.umask(old_umask)
+    os.chmod(private, 0o600)
+    openssl("pkey", "-in", private, "-pubout", "-out", public)
+    print(f"private key: {private}  (mode 600; keep it secret)")
+    print(f"public key:  {public}")
+    print(f"fingerprint: {fingerprint(public)}")
+
+
+def cmd_make_manifest(a):
+    manifest = {"schema": SCHEMA, "project": a.project, "version": a.version, "chip": a.chip,
+                "board": a.board,
+                "released": a.released or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    for key, path, base, filename in (("ota", a.ota, a.ota_base, "firmware.bin"),
+                                      ("factory", a.factory, a.factory_base, "factory.bin")):
+        size, sha = file_size_and_sha256(path)
+        manifest[key] = {"url": f"{base.rstrip('/')}/files/{a.project}/{a.version}/{filename}",
+                         "size": size, "sha256": sha}
+    source_given = [a.source_repo, a.source_commit, a.source_run_id]
+    if any(v is not None for v in source_given):
+        if not all(v is not None for v in source_given):
+            raise Refused("--source-repo, --source-commit and --source-run-id go together")
+        manifest["source"] = {"repo": a.source_repo, "commit": a.source_commit, "run_id": a.source_run_id}
+    if a.notes is not None:
+        manifest["notes"] = a.notes
+
+    problems = problems_in(manifest)
+    if problems:
+        raise Refused("not writing an invalid manifest:\n  - " + "\n  - ".join(problems))
+    with open(a.out, "wb") as f:
+        f.write(manifest_bytes(manifest))
+    print(f"wrote {a.out}: {a.project} {a.version} for {a.chip} / {a.board}")
+
+
+def cmd_sign(a):
+    _, manifest = load_manifest(a.manifest)
+    problems = problems_in(manifest)
+    if problems:
+        raise Refused("not signing an invalid manifest:\n  - " + "\n  - ".join(problems))
+
+    # The key comes from a file, or from an environment variable (the CI secret). From the
+    # environment it's written to a private temp folder for openssl and removed straight after.
+    with tempfile.TemporaryDirectory(prefix="plonk-sign-") as private_dir:   # mode 700
+        if a.key_env:
+            pem = os.environ.get(a.key_env, "")
+            if "PRIVATE KEY-----" not in pem:
+                raise Refused(f"environment variable {a.key_env} doesn't hold a PEM private key")
+            key_file = os.path.join(private_dir, "key.pem")
+            fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(pem if pem.endswith("\n") else pem + "\n")
+        else:
+            key_file = a.key_file
+        openssl("dgst", "-sha256", "-sign", key_file, "-out", a.out, a.manifest)
+
+    # Check our own signature against the COMMITTED public key, not one derived from the
+    # secret. A swapped secret then fails here instead of producing a release nobody can install.
+    if not signature_ok(a.manifest, a.out, a.pubkey):
+        os.remove(a.out)
+        raise Refused(f"the new signature does NOT verify with {a.pubkey}: wrong key? "
+                      f"Removed {a.out}.")
+    print(f"signed {a.manifest} -> {a.out}; verified with {a.pubkey} ({fingerprint(a.pubkey)})")
+
+
+def cmd_verify(a):
+    raw, manifest = load_manifest(a.manifest)
+    verified_by = next((k for k in a.pubkey if signature_ok(a.manifest, a.sig, k)), None)
+    if verified_by is None:
+        raise Refused(f"signature does NOT verify with any of: {', '.join(a.pubkey)}")
+    problems = problems_in(manifest)
+    if problems:
+        raise Refused("signature is valid, but the manifest breaks the format:\n  - " + "\n  - ".join(problems))
+    for key, path in (("ota", a.ota), ("factory", a.factory)):
+        if path:
+            size, sha = file_size_and_sha256(path)
+            want = manifest[key]
+            if size != want["size"] or sha != want["sha256"]:
+                raise Refused(f"{path} doesn't match '{key}': size {size} vs {want['size']}, "
+                              f"sha256 {sha} vs {want['sha256']}")
+    print(f"valid: {manifest['project']} {manifest['version']} for {manifest['chip']} / {manifest['board']}, "
+          f"signed by {verified_by} ({fingerprint(verified_by)})"
+          + ("; image files match" if (a.ota or a.factory) else ""))
+
+
+def cmd_fingerprint(a):
+    print(fingerprint(a.pubkey))
+
+
+# --- command line ---------------------------------------------------------------------------
+def build_parser():
+    p = argparse.ArgumentParser(prog="plonk-release", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="command", required=True)
+
+    k = sub.add_parser("keygen", help="make a P-256 key pair")
+    k.add_argument("--out-dir", required=True)
+    k.add_argument("--name", required=True, help="e.g. release-current -> release-current.pem / .pub.pem")
+    k.set_defaults(run=cmd_keygen)
+
+    m = sub.add_parser("make-manifest", help="write manifest.json for a build")
+    for flag in ("--project", "--version", "--chip", "--board", "--ota", "--factory", "--out"):
+        m.add_argument(flag, required=True)
+    m.add_argument("--notes")
+    m.add_argument("--released", help="default: now, in UTC")
+    m.add_argument("--ota-base", default=DEFAULT_OTA_BASE)
+    m.add_argument("--factory-base", default=DEFAULT_FACTORY_BASE)
+    m.add_argument("--source-repo")
+    m.add_argument("--source-commit")
+    m.add_argument("--source-run-id", type=int)
+    m.set_defaults(run=cmd_make_manifest)
+
+    s = sub.add_parser("sign", help="sign manifest.json, then check it against the committed public key")
+    s.add_argument("--manifest", required=True)
+    s.add_argument("--out", required=True)
+    key = s.add_mutually_exclusive_group(required=True)
+    key.add_argument("--key-file")
+    key.add_argument("--key-env", help="name of an environment variable holding the PEM key")
+    s.add_argument("--pubkey", required=True, help="the COMMITTED public key it must verify with")
+    s.set_defaults(run=cmd_sign)
+
+    v = sub.add_parser("verify", help="check a manifest and its signature (and optionally the images)")
+    v.add_argument("--manifest", required=True)
+    v.add_argument("--sig", required=True)
+    v.add_argument("--pubkey", required=True, action="append", help="repeat for current + next")
+    v.add_argument("--ota")
+    v.add_argument("--factory")
+    v.set_defaults(run=cmd_verify)
+
+    f = sub.add_parser("fingerprint", help="print a public key's fingerprint")
+    f.add_argument("pubkey")
+    f.set_defaults(run=cmd_fingerprint)
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)      # argparse exits with 2 on usage errors
+    try:
+        args.run(args)
+        return 0
+    except Refused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as e:
+        print(f"refused: {e.filename}: no such file", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
