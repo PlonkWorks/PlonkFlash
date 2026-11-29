@@ -35,8 +35,9 @@ workflows, hence `GH_TOKEN=$(gh auth token -u plonklab)`.
 - a run that isn't that repo's `release.yml`;
 - a run that wasn't a push to `main`;
 - a run that didn't succeed;
-- a run that **isn't the newest `release.yml` run on `main`** (every push to `main` runs it, so
-  that's `main` as it is now, and an old build can't be replayed);
+- a run that **isn't the newest release build of `main`**: merges that didn't bump `VERSION`
+  built nothing and don't count, but a newer release build makes an older one unsignable, so
+  an old release can't be replayed (and the server refuses any version that isn't newer);
 - a missing or expired artifact;
 - a `build-info.json` that disagrees with GitHub's own record.
 

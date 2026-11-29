@@ -8,9 +8,10 @@ BEFORE anyone is asked to approve it, then writes the manifest that gets signed.
           - the repo is in ci/projects.json
           - the run is that repo's own release workflow (projects.json "workflow")
           - it was triggered by a push to main, and it succeeded
-          - it's the NEWEST run of that workflow on main (every push to main runs it, even
-            with no version bump), so it built main as it is now and an older run can't be
-            replayed. Uses only the Actions API, which is all FIRMWARE_READ_TOKEN may read.
+          - it's the NEWEST run on main that built a release: later merges that didn't bump
+            VERSION built nothing and don't count, but a newer release build makes this one
+            unsignable, so an older release can't be replayed. (The server also refuses any
+            version that isn't newer.) Uses only the Actions API, all this token may read.
           - it uploaded the release artifact (projects.json "artifact"), and that hasn't expired
         Prints head_sha=... and artifact=... for $GITHUB_OUTPUT.
 
@@ -40,6 +41,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROJECTS = ROOT / "ci" / "projects.json"
 TOOL = ROOT / "tools" / "plonk-release"
 OWNER = "PlonkWorks"
+RECENT_RUNS = 30   # how far back to look for the newest release build (release runs per main push)
 
 sys.path.insert(0, str(ROOT))
 from plonkmanifest import VERSION_RE  # noqa: E402
@@ -106,16 +108,28 @@ def check_provenance(api, repo: str, run_id: int) -> dict:
     need(run.get("status") == "completed" and run.get("conclusion") == "success",
          f"it hasn't succeeded (status {run.get('status')}, conclusion {run.get('conclusion')})")
 
-    # The newest run of the release workflow for a push to main IS main as it is now: every
-    # push to main starts one. (The branch API would say it directly, but needs Contents: read,
-    # which this token deliberately doesn't have.)
+    # Only the NEWEST release build of main can be signed (Aaron's choice B, 2026-11-29). Walk
+    # the workflow's successful push runs on main, newest first; the first one that built a
+    # release (it has the artifact, even if that has since expired) must be this run. Merges
+    # that don't bump VERSION build nothing, so they don't strand a release waiting to be
+    # signed. A replay of an older release is still impossible: a newer release build makes it
+    # unsignable here, and the server refuses any version that isn't newer than the last.
+    # (Actions API only: the branch API would need Contents: read, which this token lacks.)
     workflow_file = cfg["workflow"].rsplit("/", 1)[-1]
-    newest = api.get_json(f"/repos/{full}/actions/workflows/{workflow_file}/runs"
-                          "?branch=main&event=push&per_page=1")["workflow_runs"]
-    need(len(newest) == 1, "its workflow has no runs on main")
-    need(newest[0].get("id") == run_id and newest[0].get("head_sha") == run.get("head_sha"),
-         f"a newer release run exists ({newest[0].get('id')}, commit {str(newest[0].get('head_sha'))[:7]}): "
-         "only the newest build of main can be signed")
+    recent = api.get_json(f"/repos/{full}/actions/workflows/{workflow_file}/runs"
+                          f"?branch=main&event=push&status=success&per_page={RECENT_RUNS}")["workflow_runs"]
+    newest_release = None
+    for candidate in recent:                       # the API lists newest first
+        names = [a.get("name") for a in
+                 api.get_json(f"/repos/{full}/actions/runs/{candidate['id']}/artifacts")["artifacts"]]
+        if cfg["artifact"] in names:
+            newest_release = candidate
+            break
+    need(newest_release is not None,
+         f"none of the last {RECENT_RUNS} successful release runs on main built a release")
+    need(newest_release.get("id") == run_id and newest_release.get("head_sha") == run.get("head_sha"),
+         f"the newest release build of main is run {newest_release.get('id')} (commit "
+         f"{str(newest_release.get('head_sha'))[:7]}), and only that one can be signed")
 
     artifacts = api.get_json(f"/repos/{full}/actions/runs/{run_id}/artifacts")["artifacts"]
     found = [a for a in artifacts if a.get("name") == cfg["artifact"]]
