@@ -280,7 +280,7 @@ def test_the_fonts_are_served_from_here_with_their_licences(client):
     folder = ROOT / "server" / "app" / "static" / "fonts"
     for name in ("Silkscreen-Regular.ttf", "Silkscreen-Bold.ttf", "IBMPlexMono-Regular.ttf",
                  "IBMPlexMono-Medium.ttf", "IBMPlexMono-SemiBold.ttf", "IBMPlexMono-Bold.ttf",
-                 "OFL-Silkscreen.txt", "OFL-IBMPlexMono.txt", "README.md"):
+                 "OFL-Silkscreen.txt", "OFL-IBMPlexMono.txt", "Baveuse3D.ttf", "README.md"):
         assert (folder / name).is_file(), name
     assert client.get("/static/fonts/Silkscreen-Bold.ttf").status_code == 200
 
