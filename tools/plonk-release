@@ -4,14 +4,20 @@ plonk-release: make, sign and check PlonkFlash release manifests (docs/MANIFEST.
 
     plonk-release keygen        --out-dir DIR --name NAME
     plonk-release make-manifest --project P --version X.Y.Z --chip C --board B
-                                --ota firmware.bin --factory factory.bin [--notes TEXT]
+                                --ota OTA.bin --factory FACTORY.bin [--notes TEXT]
                                 [--source-repo O/R --source-commit SHA --source-run-id N]
                                 [--released YYYY-MM-DDTHH:MM:SSZ] --out manifest.json
     plonk-release sign          --manifest manifest.json --out manifest.sig
                                 (--key-file private.pem | --key-env VAR) --pubkey current.pub.pem
     plonk-release verify        --manifest manifest.json --sig manifest.sig --pubkey A.pub.pem
-                                [--pubkey B.pub.pem] [--ota firmware.bin] [--factory factory.bin]
+                                [--pubkey B.pub.pem] [--ota OTA.bin] [--factory FACTORY.bin]
+                                [--images DIR]
     plonk-release fingerprint   PUBKEY.pem
+
+Each image's URL ends in the name of the file given, so name the files what people should see:
+PlonkWave-Launcher-1.0.2.bin, PlonkWave-factory-1.0.2.bin (the release pipeline insists on that;
+see plonkmanifest.image_file_names). `verify --images DIR` checks the files in DIR that the
+manifest names.
 
 Why only the Python standard library and the `openssl` command: `sign` runs in the release
 "sign" job, which holds the signing key and must not run any third-party code. Python and
@@ -33,7 +39,7 @@ import tempfile
 # tools/, so put the repo root on the import path first.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from plonkmanifest import (  # noqa: E402
-    DEFAULT_FACTORY_BASE, DEFAULT_OTA_BASE, SCHEMA, manifest_bytes, problems_in,
+    DEFAULT_FACTORY_BASE, DEFAULT_OTA_BASE, SCHEMA, image_file_name, manifest_bytes, problems_in,
 )
 
 
@@ -113,10 +119,11 @@ def cmd_make_manifest(a):
     manifest = {"schema": SCHEMA, "project": a.project, "version": a.version, "chip": a.chip,
                 "board": a.board,
                 "released": a.released or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-    for key, path, base, filename in (("ota", a.ota, a.ota_base, "firmware.bin"),
-                                      ("factory", a.factory, a.factory_base, "factory.bin")):
+    # The URL ends in the file's own name, so the file a person downloads is called what it was
+    # called here. problems_in() below checks the name is a safe one.
+    for key, path, base in (("ota", a.ota, a.ota_base), ("factory", a.factory, a.factory_base)):
         size, sha = file_size_and_sha256(path)
-        manifest[key] = {"url": f"{base.rstrip('/')}/files/{a.project}/{a.version}/{filename}",
+        manifest[key] = {"url": f"{base.rstrip('/')}/files/{a.project}/{a.version}/{os.path.basename(path)}",
                          "size": size, "sha256": sha}
     source_given = [a.source_repo, a.source_commit, a.source_run_id]
     if any(v is not None for v in source_given):
@@ -172,7 +179,13 @@ def cmd_verify(a):
     problems = problems_in(manifest)
     if problems:
         raise Refused("signature is valid, but the manifest breaks the format:\n  - " + "\n  - ".join(problems))
-    for key, path in (("ota", a.ota), ("factory", a.factory)):
+    ota, factory = a.ota, a.factory
+    if a.images:
+        if ota or factory:
+            raise Refused("give --images, or --ota/--factory, not both")
+        ota = os.path.join(a.images, image_file_name(manifest["ota"]["url"]))
+        factory = os.path.join(a.images, image_file_name(manifest["factory"]["url"]))
+    for key, path in (("ota", ota), ("factory", factory)):
         if path:
             size, sha = file_size_and_sha256(path)
             want = manifest[key]
@@ -181,7 +194,7 @@ def cmd_verify(a):
                               f"sha256 {sha} vs {want['sha256']}")
     print(f"valid: {manifest['project']} {manifest['version']} for {manifest['chip']} / {manifest['board']}, "
           f"signed by {verified_by} ({fingerprint(verified_by)})"
-          + ("; image files match" if (a.ota or a.factory) else ""))
+          + ("; image files match" if (ota or factory) else ""))
 
 
 def cmd_fingerprint(a):
@@ -225,6 +238,7 @@ def build_parser():
     v.add_argument("--pubkey", required=True, action="append", help="repeat for current + next")
     v.add_argument("--ota")
     v.add_argument("--factory")
+    v.add_argument("--images", help="a folder holding both images, under the names the manifest gives")
     v.set_defaults(run=cmd_verify)
 
     f = sub.add_parser("fingerprint", help="print a public key's fingerprint")

@@ -22,7 +22,7 @@ def keys(tmp_path, run):
 
 @pytest.fixture
 def images(tmp_path):
-    ota, factory = tmp_path / "firmware.bin", tmp_path / "factory.bin"
+    ota, factory = tmp_path / "PlonkWave-Launcher-1.4.0.bin", tmp_path / "PlonkWave-factory-1.4.0.bin"
     ota.write_bytes(os.urandom(4096))
     factory.write_bytes(os.urandom(8192))
     return ota, factory
@@ -210,6 +210,14 @@ def test_problems_in_catches_what_hand_editing_could_break(tool, vectors):
     assert broken(notes="x" * 1001)
     assert broken(extra_field="typo")                # unknown fields are refused when making/checking
     assert broken(ota__extra="typo")
+    # The URLs must be where the server serves them, under safe, different names.
+    assert broken(ota__url="https://ota.plonklab.com/firmware.bin")
+    assert broken(ota__url="https://ota.plonklab.com/files/freebird/1.2.3/firmware.bin")
+    assert broken(ota__url="https://ota.plonklab.com/files/plonkwave/1.2.4/firmware.bin")
+    assert broken(ota__url="https://ota.plonklab.com/files/plonkwave/1.2.3/fw image.bin")
+    assert broken(ota__url="https://ota.plonklab.com/files/plonkwave/1.2.3/.bin")
+    assert broken(ota__url="https://ota.plonklab.com/files/plonkwave/1.2.3/firmware.exe")
+    assert broken(ota__url="https://ota.plonklab.com/files/plonkwave/1.2.3/factory.bin")   # same as factory's
 
 
 def test_the_same_inputs_give_the_same_bytes(run, images, tmp_path):
@@ -221,5 +229,42 @@ def test_the_same_inputs_give_the_same_bytes(run, images, tmp_path):
 def test_urls_follow_the_files_layout(tool, run, images, tmp_path):
     assert make_manifest(run, images, tmp_path / "m.json") == 0
     _, m = tool.load_manifest(tmp_path / "m.json")
-    assert m["ota"]["url"] == "https://ota.plonklab.com/files/plonkwave/1.4.0/firmware.bin"
-    assert m["factory"]["url"] == "https://flash.plonklab.com/files/plonkwave/1.4.0/factory.bin"
+    # Each URL ends in the given file's own name.
+    assert m["ota"]["url"] == "https://ota.plonklab.com/files/plonkwave/1.4.0/PlonkWave-Launcher-1.4.0.bin"
+    assert m["factory"]["url"] == "https://flash.plonklab.com/files/plonkwave/1.4.0/PlonkWave-factory-1.4.0.bin"
+
+
+def test_a_file_name_that_isnt_safe_in_a_url_is_refused(run, images, tmp_path):
+    spaced = tmp_path / "my image.bin"
+    spaced.write_bytes(b"x")
+    assert make_manifest(run, (spaced, images[1]), tmp_path / "m.json") == 1
+    assert not (tmp_path / "m.json").exists()
+
+
+def test_two_images_with_the_same_name_are_refused(run, images, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    twin = other / images[1].name
+    twin.write_bytes(b"x")
+    assert make_manifest(run, (twin, images[1]), tmp_path / "m.json") == 1
+
+
+def test_verify_finds_the_images_by_the_names_the_manifest_gives(run, keys, release, images, tmp_path):
+    manifest, sig = release
+    pub = keys / "release-current.pub.pem"
+    assert verify(run, manifest, sig, pub, images=tmp_path) == 0
+    images[0].write_bytes(os.urandom(4096))            # same name, different bytes
+    assert verify(run, manifest, sig, pub, images=tmp_path) == 1
+    images[0].unlink()                                 # missing
+    assert verify(run, manifest, sig, pub, images=tmp_path) == 1
+
+
+def test_image_file_names_follow_the_rule_and_refuse_a_wrong_name(tool):
+    from plonkmanifest import image_file_names
+    assert image_file_names("PlonkWave", "plonkwave", "1.0.2") == {
+        "factory": "PlonkWave-factory-1.0.2.bin", "ota": "PlonkWave-Launcher-1.0.2.bin"}
+    for name in ("Freebird", "Plonk_Wave", "", None, "PlonkWave/../x"):
+        with pytest.raises(ValueError):
+            image_file_names(name, "plonkwave", "1.0.2")
+    with pytest.raises(ValueError):
+        image_file_names("PlonkWave", "plonkwave", "1.0.2-rc1")

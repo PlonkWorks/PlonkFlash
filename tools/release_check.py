@@ -17,8 +17,11 @@ BEFORE anyone is asked to approve it, then writes the manifest that gets signed.
 
     release_check.py manifest --repo PlonkWave --run-id 123 --head-sha SHA --images DIR --out DIR
         After the artifact is downloaded into DIR: checks build-info.json agrees with what the API
-        said, then writes manifest.json with tools/plonk-release (chip and board from
-        projects.json, never from the build) and a summary table for the approver.
+        said, and that the two images carry the release names (<Name>-factory-<version>.bin and
+        <Name>-Launcher-<version>.bin, plonkmanifest.image_file_names; Name from projects.json).
+        Then writes manifest.json with tools/plonk-release (chip and board from projects.json,
+        never from the build), copies the two images beside it, and writes a summary table for
+        the approver.
 
 Standard library only (plus tools/plonk-release): this runs next to the artifact of a build that
 ran third-party code, so it trusts nothing in that artifact beyond the two images it measures.
@@ -32,6 +35,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -44,7 +48,7 @@ OWNER = "PlonkWorks"
 RECENT_RUNS = 30   # how far back to look for the newest release build (release runs per main push)
 
 sys.path.insert(0, str(ROOT))
-from plonkmanifest import VERSION_RE  # noqa: E402
+from plonkmanifest import VERSION_RE, image_file_names  # noqa: E402
 
 
 class Refused(Exception):
@@ -148,12 +152,14 @@ def sha256_of(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def need_regular_file(path: pathlib.Path):
+    if not path.is_file() or path.is_symlink():
+        raise Refused(f"the artifact has no regular file {path.name}")
+
+
 def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, out: pathlib.Path) -> dict:
     cfg = project_for(repo)
-    for name in ("firmware.bin", "factory.bin", "build-info.json"):
-        path = images / name
-        if not path.is_file() or path.is_symlink():
-            raise Refused(f"the artifact has no regular file {name}")
+    need_regular_file(images / "build-info.json")
     info = json.loads((images / "build-info.json").read_text())
     if info.get("commit") != head_sha:
         raise Refused(f"build-info.json says commit {str(info.get('commit'))[:7]}, the API says {head_sha[:7]}")
@@ -166,11 +172,21 @@ def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, 
     if not isinstance(notes, str):
         raise Refused("build-info.json notes must be text")
 
+    # The images must carry the release names (PlonkWave-factory-1.0.2.bin, ...), because those
+    # names end up in the signed URLs and on every downloaded file.
+    try:
+        names = image_file_names(cfg.get("name"), cfg["project"], version)
+    except ValueError as e:
+        raise Refused(f"ci/projects.json {repo} \"name\": {e}")
+    ota, factory = images / names["ota"], images / names["factory"]
+    need_regular_file(ota)
+    need_regular_file(factory)
+
     out.mkdir(parents=True, exist_ok=True)
     argv = [sys.executable, str(TOOL), "make-manifest",
             f"--project={cfg['project']}", f"--version={version}",
             f"--chip={cfg['chip']}", f"--board={cfg['board']}",        # from projects.json, not the build
-            f"--ota={images / 'firmware.bin'}", f"--factory={images / 'factory.bin'}",
+            f"--ota={ota}", f"--factory={factory}",
             f"--source-repo={OWNER}/{repo}", f"--source-commit={head_sha}", f"--source-run-id={run_id}",
             f"--out={out / 'manifest.json'}"]
     if notes:
@@ -178,10 +194,12 @@ def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, 
     result = subprocess.run(argv, capture_output=True, text=True)
     if result.returncode != 0:
         raise Refused("plonk-release refused to make the manifest: " + result.stderr.strip())
+    for image in (ota, factory):
+        shutil.copyfile(image, out / image.name)       # the sign job signs out/ as a whole
     return {"project": cfg["project"], "version": version, "chip": cfg["chip"], "board": cfg["board"],
             "commit": head_sha, "run_id": run_id, "notes": notes,
-            "firmware": ((images / "firmware.bin").stat().st_size, sha256_of(images / "firmware.bin")),
-            "factory": ((images / "factory.bin").stat().st_size, sha256_of(images / "factory.bin"))}
+            "ota": (ota.name, ota.stat().st_size, sha256_of(ota)),
+            "factory": (factory.name, factory.stat().st_size, sha256_of(factory))}
 
 
 def summary_markdown(repo: str, m: dict) -> str:
@@ -197,8 +215,8 @@ def summary_markdown(repo: str, m: dict) -> str:
         f"| Version | **{m['version']}** |",
         f"| Commit | [`{m['commit'][:7]}`](https://github.com/{OWNER}/{repo}/commit/{m['commit']}) |",
         f"| Build run | [{m['run_id']}](https://github.com/{OWNER}/{repo}/actions/runs/{m['run_id']}) |",
-        f"| firmware.bin | {m['firmware'][0]:,} bytes, sha256 `{m['firmware'][1]}` |",
-        f"| factory.bin | {m['factory'][0]:,} bytes, sha256 `{m['factory'][1]}` |",
+        f"| {m['factory'][0]} | {m['factory'][1]:,} bytes, sha256 `{m['factory'][2]}` |",
+        f"| {m['ota'][0]} | {m['ota'][1]:,} bytes, sha256 `{m['ota'][2]}` |",
         f"| Notes | {m['notes'] or '(none)'} |",
         "",
         "Approving signs exactly these two files, then publishes them to flash.plonklab.com.",

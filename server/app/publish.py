@@ -5,9 +5,10 @@ Order matters, and nothing is written until all of it has passed:
 
   1. sizes            each file within the limit (checked by the endpoint, while reading)
   2. signature        a trusted key signed the manifest's exact bytes. Before reading any field.
-  3. format           the manifest follows docs/MANIFEST.md (the same rules as plonk-release)
+  3. format           the manifest follows docs/MANIFEST.md (the same rules as plonk-release),
+                      including that each image URL is /files/<project>/<version>/<safe name>
   4. project          it's a registered project, and the release is for that project's chip + board
-  5. images           firmware.bin and factory.bin are exactly what the manifest describes
+  5. images           the ota and factory images are exactly what the manifest describes
   6. version          newer than every release before it (no downgrades); the same version again
                       is fine only if it's byte-for-byte the same release (a re-run of CI)
 

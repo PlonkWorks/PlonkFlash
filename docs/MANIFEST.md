@@ -18,12 +18,12 @@ serves these two files, but never makes or changes them: it only has the public 
   "board": "m5stack-cores3",
   "released": "2026-12-05T21:14:00Z",
   "ota": {
-    "url": "https://ota.plonklab.com/files/plonkwave/1.1.0/firmware.bin",
+    "url": "https://ota.plonklab.com/files/plonkwave/1.1.0/PlonkWave-Launcher-1.1.0.bin",
     "size": 2718704,
     "sha256": "9f2c0e…(64 hex digits)"
   },
   "factory": {
-    "url": "https://flash.plonklab.com/files/plonkwave/1.1.0/factory.bin",
+    "url": "https://flash.plonklab.com/files/plonkwave/1.1.0/PlonkWave-factory-1.1.0.bin",
     "size": 2783232,
     "sha256": "41ab77…(64 hex digits)"
   },
@@ -46,13 +46,34 @@ serves these two files, but never makes or changes them: it only has the public 
 | `chip` | yes | `ESP32` or `ESP32-` + upper-case letters/digits (`ESP32-S3`, `ESP32-C6`) | Must equal the device's chip |
 | `board` | yes | 1–48 of `a-z 0-9 -` | Must equal the device's board, so two boards with the same chip can never swap firmware |
 | `released` | yes | UTC, exactly `YYYY-MM-DDTHH:MM:SSZ` | **Information only.** Devices don't keep trustworthy time, so nothing security-related depends on it. |
-| `ota` | yes | an image object (below) | `firmware.bin`, the app image devices download over the air |
-| `factory` | yes | an image object (below) | `factory.bin`, the merged image the web flasher writes at offset 0x0 over USB |
+| `ota` | yes | an image object (below) | The app on its own (`PlonkWave-Launcher-1.1.0.bin`): what devices download over the air, and what a launcher installs from SD |
+| `factory` | yes | an image object (below) | The merged image (`PlonkWave-factory-1.1.0.bin`): bootloader + partition table + app, which the web flasher writes at offset 0x0 over USB |
 | `source` | no | `repo` = `Owner/Name`, `commit` = 40 lower-case hex digits, `run_id` = a positive whole number | **Information only:** which build produced the images. Central signing checks all three before anyone is asked to approve, and recording them makes every release traceable. |
 | `notes` | no | text, at most 1000 characters | Shown to the owner in "Update available" |
 
-**An image object** has exactly three fields: `url` (must start with `https://`), `size` (bytes,
-a whole number above 0) and `sha256` (64 lower-case hex digits).
+**An image object** has exactly three fields: `url`, `size` (bytes, a whole number above 0) and
+`sha256` (64 lower-case hex digits). The `url` must be where the server serves the image:
+`https://<host>/files/<project>/<version>/<file>`, with the manifest's own project and version.
+`<file>` is letters, digits, `.`, `_` and `-`, ends in `.bin`, and differs between the two
+images. The server serves each image under exactly that name.
+
+### Image file names
+
+Every release names its images **`<Name>-<type>-<version>.bin`** (Aaron, 2026-11-29, for every
+project), so a downloaded file says what it is:
+
+| Image | Name | What it is |
+|---|---|---|
+| `factory` | `PlonkWave-factory-1.0.2.bin` | The complete install, written at 0x0 |
+| `ota` | `PlonkWave-Launcher-1.0.2.bin` | The app on its own: for bmorcelli's Launcher (SD install), and for OTA |
+
+`<Name>` is the project id with its capitals, from `ci/projects.json`. The release pipeline
+(`tools/release_check.py`) refuses a build whose images aren't named this way. The rule itself is
+`plonkmanifest.image_file_names`.
+
+Releases signed before this rule keep the names their manifest gives: **PlonkWave 1.0.1** is
+`factory.bin` and `firmware.bin`, and stays that way, because its manifest is signed. So do the
+test vectors in `tests/vectors/`.
 
 **Unknown fields:** devices and the server **ignore** fields they don't know, so later additions
 don't break older firmware. `plonk-release` refuses unknown fields when it *makes* or *checks* a

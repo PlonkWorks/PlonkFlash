@@ -83,12 +83,14 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             project = public_project(c, project_id)
             stable = db.channel_release(c, project["id"])
             releases = db.releases_of(c, project["id"])
+        images = {r["version"]: store.image_names(r) for r in releases}
         return templates.TemplateResponse(request, "project.html", {
-            "project": project, "stable": stable, "releases": releases, "esp_web_tools": ESP_WEB_TOOLS})
+            "project": project, "stable": stable, "releases": releases, "images": images,
+            "esp_web_tools": ESP_WEB_TOOLS})
 
     @app.get("/p/{project_id}/webflash.json")
     def webflash_manifest(project_id: str):
-        """esp-web-tools' manifest: write factory.bin (bootloader + partitions + app) at 0x0."""
+        """esp-web-tools' manifest: write the factory image (bootloader + partitions + app) at 0x0."""
         with conn() as c:
             project = public_project(c, project_id)
             stable = db.channel_release(c, project["id"])
@@ -102,7 +104,8 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "new_install_prompt_erase": True,
             "builds": [{
                 "chipFamily": project["chip"],
-                "parts": [{"path": f"/files/{project['id']}/{stable['version']}/factory.bin", "offset": 0}],
+                "parts": [{"path": f"/files/{project['id']}/{stable['version']}/{store.image_names(stable)['factory']}",
+                           "offset": 0}],
             }],
         }, headers={"Cache-Control": "no-cache"})
 
@@ -110,18 +113,23 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     @app.get("/files/{project_id}/{version}/{name}")
     def release_file(project_id: str, version: str, name: str):
         # The URL only CHOOSES a release and a file. The path is built from values this code and
-        # the database own: the file name from our own list, and the project + version from the
-        # stored release row. So nothing typed into a URL ever reaches the filesystem, even if a
-        # check below were ever wrong. (CodeQL's path-injection rule flagged the earlier version,
-        # which joined the URL's own strings, guarded only by our checks.)
-        if name not in store.RELEASE_FILES or not VERSION_RE.fullmatch(version):
+        # the database own: the name on disk from our own list (store.RELEASE_FILES), and the
+        # project + version from the stored release row. So nothing typed into a URL ever reaches
+        # the filesystem, even if a check below were ever wrong. (CodeQL's path-injection rule
+        # flagged an earlier version, which joined the URL's own strings, guarded only by checks.)
+        # The URL's file name must be one this release's signed manifest gives (PlonkWave 1.0.2:
+        # PlonkWave-factory-1.0.2.bin; 1.0.1, signed before the naming rule: factory.bin).
+        if not VERSION_RE.fullmatch(version):
             raise HTTPException(404)
-        stored_name = store.RELEASE_FILES[store.RELEASE_FILES.index(name)]
         with conn() as c:
             project = public_project(c, project_id)
             release = db.get_release(c, project["id"], version)
         if release is None:
             raise HTTPException(404)
+        on_disk = store.public_names(release).get(name)
+        if on_disk is None:
+            raise HTTPException(404)
+        stored_name = store.RELEASE_FILES[store.RELEASE_FILES.index(on_disk)]
         try:
             path = store.release_path(settings.files_dir, release["project_id"], release["version"], stored_name)
         except ValueError:
