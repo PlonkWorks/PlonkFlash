@@ -1,0 +1,40 @@
+# PlonkFlash on grendle, next to Caddy. The install script (plonklab-ops,
+# tools/grendle/plonkflash-install-*.sh) builds the image from a pinned commit, tags it
+# plonkflash:current, and copies this file to /home/plonk/apps/plonkflash/compose.yml.
+#
+#   start / apply:  cd ~/apps/plonkflash && sudo docker compose up -d
+#   logs:           sudo docker logs --tail 50 plonkflash
+#   admin tool:     sudo docker exec plonkflash python -m app.admin project list
+services:
+  plonkflash:
+    image: plonkflash:current
+    container_name: plonkflash
+    restart: unless-stopped
+
+    # Host network with NO "ports:", like Caddy: the app listens on 127.0.0.1:8100 only, so
+    # Caddy is the only way in, and ufw stays the whole firewall.
+    network_mode: host
+
+    # The publish token (PLONKFLASH_PUBLISH_TOKEN). Root-only file on grendle, never in git.
+    # Optional: without it the site serves pages and files, and publishing answers 503.
+    env_file:
+      - path: secret.env
+        required: false
+
+    volumes:
+      - ./data:/data        # the SQLite database + release files. Back this up.
+
+    # Locked down: nothing but /data and /tmp is writable, and no extra privileges at all.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
