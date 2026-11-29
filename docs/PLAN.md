@@ -51,6 +51,27 @@
 > **Accepted, and parked:** one key still covers every project. Per-project keys would contain a
 > signer compromise, but there would be more keys to manage, so that's a later decision.
 
+> ## Update 2, 2026-11-29: the web flasher first
+>
+> Aaron: *"I want the primary distribution method of my firmware to be fully functional first
+> before we start digging into OTA."* OTA pauses after Phase 3a (PlonkOTA's pure core, done).
+> **This order replaces section 10's from Phase 4 on:**
+>
+> | Step | What | Done when |
+> |---|---|---|
+> | **4a · Server** | FastAPI + SQLite: project pages, the Flash button (esp-web-tools served from grendle, not a CDN), the publish API that checks the signature before storing anything, `/files`, `/healthz`; Docker behind grendle's Caddy | A CoreS3 flashes from `flash.plonklab.com` |
+> | **4b · Releases** | PlonkWave's `release.yml` (build only + the reminder issue) and PlonkFlash's `sign.yml` (check → Aaron's approval → sign → publish) | A PlonkWave version bump merged to `main` ends as a signed release on the site |
+> | **4c · Accounts** (was Phase 6) | Invites, login, TOTP for the admin, per-user grants for private projects, CSRF, the fail2ban jail | A friend's account sees exactly its granted project, and gets 403 on everything else |
+> | **4d · Live for real** (from Phase 7) | Nightly backup pulled by Hermod, `/healthz` and certificate alerts through ntfy | The old `flash.plonk.lab` could be retired |
+> | **4e · Onboarding skill** | A skill for adding a firmware repo to PlonkFlash, for both an **established** repo and a **fresh** one: release workflow, project entry, the "Sign" reminder | Adding a second project is following the skill, nothing more |
+> | *then OTA* | 3b device glue, 3c bench tests, Phase 5 (PlonkWave over the air), the fleet half of Phase 7, Phase 8 | as written below |
+>
+> - **"Fully functional" includes 4c:** accounts and private projects come before OTA resumes.
+>   The public flasher goes live after 4b, so it's usable sooner.
+> - **Launch scope: PlonkWave only.** Other projects join through the 4e skill.
+> - **Signing stays on the USB path too.** The site only ever serves releases signed by the
+>   release key, through the same pipeline OTA will use later.
+
 
 ---
 
