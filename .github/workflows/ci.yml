@@ -22,6 +22,12 @@ on:
 permissions:
   contents: read
 
+# Every run: step uses bash WITH pipefail. GitHub's default for a step without a shell is
+# `bash -e` with no pipefail, so a failing command piped into another would pass.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
