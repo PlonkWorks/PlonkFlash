@@ -274,3 +274,20 @@ def test_the_admin_tool_refuses_bad_or_duplicate_projects(env, capsys):
         admin.main(["project", "add", "--id", "other", "--name", "X", "--chip", "esp32s3", "--board", "b"])
     admin.main(["project", "list"])
     assert "plonkwave" in capsys.readouterr().out
+
+
+def test_the_fonts_are_served_from_here_with_their_licences(client):
+    folder = ROOT / "server" / "app" / "static" / "fonts"
+    for name in ("Silkscreen-Regular.ttf", "Silkscreen-Bold.ttf", "IBMPlexMono-Regular.ttf",
+                 "IBMPlexMono-Medium.ttf", "IBMPlexMono-SemiBold.ttf", "IBMPlexMono-Bold.ttf",
+                 "OFL-Silkscreen.txt", "OFL-IBMPlexMono.txt", "Baveuse3D.ttf", "README.md"):
+        assert (folder / name).is_file(), name
+    assert client.get("/static/fonts/Silkscreen-Bold.ttf").status_code == 200
+
+
+def test_the_stylesheet_loads_nothing_from_another_site(client):
+    css = client.get("/static/site.css").text
+    import re
+    urls = re.findall(r"url\(([^)]*)\)", css)
+    assert urls and all(u.strip("\"'").startswith("/static/") for u in urls), urls
+    assert "@import" not in css
