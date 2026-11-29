@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Runtime data: the SQLite database and release files live outside the repo
+/data/
+*.sqlite3
+
+# Secrets never go in the repo (grendle keeps them in secret.env, root-only)
+.env
+secret.env
+*.pem
+*.key
