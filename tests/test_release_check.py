@@ -21,22 +21,32 @@ OLD = "b" * 40
 RUN = 4242
 
 
-class FakeApi:
-    """Answers the three calls check_provenance makes, from dicts the test can break."""
+RELEASE = [{"name": "release", "expired": False}]
 
-    def __init__(self, run, newest_id=RUN, newest_sha=MAIN, artifacts=None, newest=None):
+
+class FakeApi:
+    """Answers the calls check_provenance makes, from data the test can break.
+
+    `recent` is the release workflow's successful push runs on main, NEWEST FIRST, as
+    (run id, head sha, artifacts). By default it's just this run, with its release artifact.
+    """
+
+    def __init__(self, run, artifacts=None, recent=None):
         self.run = run
-        # The newest release.yml run for a push to main (what "main right now" means here).
-        self.newest = newest if newest is not None else [{"id": newest_id, "head_sha": newest_sha}]
-        self.artifacts = artifacts if artifacts is not None else [{"name": "release", "expired": False}]
+        artifacts = artifacts if artifacts is not None else RELEASE
+        self.recent = recent if recent is not None else [(RUN, MAIN, artifacts)]
+        self.artifacts = {rid: arts for rid, _, arts in self.recent}
+        self.artifacts.setdefault(RUN, artifacts)
 
     def get_json(self, path):
-        if path == f"/repos/PlonkWorks/PlonkWave/actions/runs/{RUN}":
+        base = "/repos/PlonkWorks/PlonkWave/actions"
+        if path == f"{base}/runs/{RUN}":
             return self.run
-        if path == "/repos/PlonkWorks/PlonkWave/actions/workflows/release.yml/runs?branch=main&event=push&per_page=1":
-            return {"workflow_runs": self.newest}
-        if path == f"/repos/PlonkWorks/PlonkWave/actions/runs/{RUN}/artifacts":
-            return {"artifacts": self.artifacts}
+        if path == f"{base}/workflows/release.yml/runs?branch=main&event=push&status=success&per_page=30":
+            return {"workflow_runs": [{"id": rid, "head_sha": sha} for rid, sha, _ in self.recent]}
+        for rid, arts in self.artifacts.items():
+            if path == f"{base}/runs/{rid}/artifacts":
+                return {"artifacts": arts}
         raise AssertionError(f"unexpected API call {path}")
 
 
@@ -70,22 +80,36 @@ def test_the_workflow_path_may_carry_a_ref_suffix():
     ({"head_branch": "feat/evil"}, "not main"),
     ({"conclusion": "failure"}, "hasn't succeeded"),
     ({"status": "in_progress", "conclusion": None}, "hasn't succeeded"),
-    ({"head_sha": OLD}, "a newer release run exists"),
+    ({"head_sha": OLD}, "the newest release build of main is run"),
 ])
 def test_anything_else_is_refused_before_download(change, why):
     with pytest.raises(release_check.Refused, match=why):
         release_check.check_provenance(FakeApi(run_with(**change)), "PlonkWave", RUN)
 
 
-def test_an_older_release_run_cant_be_replayed_once_main_moves_on():
-    # main moved on (a newer push ran release.yml again), so this older run can't be signed.
-    with pytest.raises(release_check.Refused, match="a newer release run exists"):
-        release_check.check_provenance(FakeApi(GOOD_RUN, newest_id=RUN + 1, newest_sha=OLD), "PlonkWave", RUN)
+def test_later_merges_that_built_nothing_dont_strand_a_waiting_release():
+    # What happened to 1.0.1: two merges reached main after its build, without a VERSION bump,
+    # so their runs uploaded no artifact. 1.0.1 is still the newest release build: signable.
+    recent = [(RUN + 2, OLD, []), (RUN + 1, OLD, []), (RUN, MAIN, RELEASE)]
+    assert release_check.check_provenance(FakeApi(GOOD_RUN, recent=recent), "PlonkWave", RUN)["head_sha"] == MAIN
 
 
-def test_a_workflow_with_no_runs_on_main_is_refused():
-    with pytest.raises(release_check.Refused, match="no runs on main"):
-        release_check.check_provenance(FakeApi(GOOD_RUN, newest=[]), "PlonkWave", RUN)
+def test_an_older_release_cant_be_signed_once_a_newer_release_is_built():
+    recent = [(RUN + 1, OLD, RELEASE), (RUN, MAIN, RELEASE)]
+    with pytest.raises(release_check.Refused, match="the newest release build of main is run"):
+        release_check.check_provenance(FakeApi(GOOD_RUN, recent=recent), "PlonkWave", RUN)
+
+
+def test_a_newer_release_still_counts_after_its_artifact_expired():
+    # Expired files mustn't make an older release signable again.
+    recent = [(RUN + 1, OLD, [{"name": "release", "expired": True}]), (RUN, MAIN, RELEASE)]
+    with pytest.raises(release_check.Refused, match="the newest release build of main is run"):
+        release_check.check_provenance(FakeApi(GOOD_RUN, recent=recent), "PlonkWave", RUN)
+
+
+def test_a_run_too_far_back_or_not_a_release_is_refused():
+    with pytest.raises(release_check.Refused, match="built a release"):
+        release_check.check_provenance(FakeApi(GOOD_RUN, recent=[(RUN + 1, OLD, [])]), "PlonkWave", RUN)
 
 
 def test_an_api_error_is_a_clear_refusal_not_a_traceback(monkeypatch):
@@ -110,9 +134,11 @@ def test_the_outputs_go_to_github_output_without_tee(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("artifacts, why", [
-    ([], "no single artifact"),
+    # No release artifact at all: that run built nothing, so the newest-release walk refuses it.
+    ([], "built a release"),
+    ([{"name": "other", "expired": False}], "built a release"),
+    # A release artifact, but not exactly one usable copy: the artifact check refuses it.
     ([{"name": "release", "expired": False}, {"name": "release", "expired": False}], "no single artifact"),
-    ([{"name": "other", "expired": False}], "no single artifact"),
     ([{"name": "release", "expired": True}], "expired"),
 ])
 def test_the_release_artifact_must_be_there_once_and_unexpired(artifacts, why):
