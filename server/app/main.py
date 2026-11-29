@@ -1,0 +1,180 @@
+"""
+The PlonkFlash web app: one process behind grendle's Caddy, serving flash.plonklab.com and
+ota.plonklab.com.
+
+    GET  /                                      the project cards (public projects)
+    GET  /p/<project>                           a project's page, with the Flash button
+    GET  /p/<project>/webflash.json             what esp-web-tools reads to flash it over USB
+    GET  /files/<project>/<version>/<file>      the release files (immutable)
+    GET  /ota/v1/<project>/<channel>/manifest.json (+ .sig)   what devices check
+    POST /api/v1/publish                        CI's publish job (token + signed release)
+    GET  /healthz                               for Hermod's monitoring
+
+Private projects (accounts, grants) arrive in step 4c. Until then they're simply not served.
+"""
+import hmac
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from app import config, db, store
+from app.paths import safe_component
+from app.publish import PublishError, Upload, publish
+from app.signing import load_trusted_keys
+
+HERE = Path(__file__).resolve().parent
+ESP_WEB_TOOLS = "esp-web-tools-10.5.2"     # vendored under static/vendor/, see its README
+
+# Every response gets these. Scripts only from this server: no CDN, no inline script.
+# style-src allows inline styles because esp-web-tools' dialog sets them; that can't run code.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                               "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                               "base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Strict-Transport-Security": "max-age=31536000",
+    "Permissions-Policy": "serial=(self), usb=(), camera=(), microphone=(), geolocation=()",
+}
+IMMUTABLE = "public, max-age=31536000, immutable"    # a published version never changes
+
+
+def create_app(settings: config.Settings | None = None) -> FastAPI:
+    settings = settings or config.from_env()
+    trusted_keys = load_trusted_keys(settings.trusted_keys)       # fails at start, not at publish
+    app = FastAPI(title="PlonkFlash", docs_url=None, redoc_url=None, openapi_url=None)
+    templates = Jinja2Templates(directory=HERE / "templates")
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.update(SECURITY_HEADERS)
+        return response
+
+    def conn():
+        return db.session(settings.database)
+
+    def public_project(c, project_id):
+        """The project, if it exists AND is public. Anything else is a plain 404 (4a has no logins)."""
+        try:
+            safe_component(project_id)
+        except ValueError:
+            raise HTTPException(404)
+        project = db.get_project(c, project_id)
+        if project is None or project["visibility"] != "public":
+            raise HTTPException(404)
+        return project
+
+    # --- pages ---------------------------------------------------------------------------
+    @app.get("/")
+    def index(request: Request):
+        with conn() as c:
+            projects = db.public_projects(c)
+        return templates.TemplateResponse(request, "index.html", {"projects": projects})
+
+    @app.get("/p/{project_id}")
+    def project_page(request: Request, project_id: str):
+        with conn() as c:
+            project = public_project(c, project_id)
+            stable = db.channel_release(c, project["id"])
+            releases = db.releases_of(c, project["id"])
+        return templates.TemplateResponse(request, "project.html", {
+            "project": project, "stable": stable, "releases": releases, "esp_web_tools": ESP_WEB_TOOLS})
+
+    @app.get("/p/{project_id}/webflash.json")
+    def webflash_manifest(project_id: str):
+        """esp-web-tools' manifest: write factory.bin (bootloader + partitions + app) at 0x0."""
+        with conn() as c:
+            project = public_project(c, project_id)
+            stable = db.channel_release(c, project["id"])
+        if stable is None:
+            raise HTTPException(404)
+        return JSONResponse({
+            "name": project["name"],
+            "version": stable["version"],
+            # Offer "erase everything" as an opt-in checkbox. Flashing without it keeps the
+            # board's saved settings (PlonkWave keeps NVS outside the image's reach).
+            "new_install_prompt_erase": True,
+            "builds": [{
+                "chipFamily": project["chip"],
+                "parts": [{"path": f"/files/{project['id']}/{stable['version']}/factory.bin", "offset": 0}],
+            }],
+        }, headers={"Cache-Control": "no-cache"})
+
+    # --- release files -------------------------------------------------------------------
+    @app.get("/files/{project_id}/{version}/{name}")
+    def release_file(project_id: str, version: str, name: str):
+        if name not in store.RELEASE_FILES:
+            raise HTTPException(404)
+        with conn() as c:
+            project = public_project(c, project_id)
+            if db.get_release(c, project["id"], version) is None:
+                raise HTTPException(404)
+        try:
+            path = store.release_path(settings.files_dir, project["id"], version, name)
+        except ValueError:
+            raise HTTPException(404)
+        if not path.is_file():
+            raise HTTPException(404)
+        media = "application/json" if name == "manifest.json" else "application/octet-stream"
+        return FileResponse(path, media_type=media, headers={"Cache-Control": IMMUTABLE})
+
+    @app.get("/ota/v1/{project_id}/{channel}/{name}")
+    def ota_manifest(project_id: str, channel: str, name: str):
+        if channel not in ("stable", "beta") or name not in ("manifest.json", "manifest.sig"):
+            raise HTTPException(404)
+        with conn() as c:
+            project = public_project(c, project_id)
+            release = db.channel_release(c, project["id"], channel)
+        if release is None:
+            raise HTTPException(404)
+        data = bytes(release["manifest"] if name == "manifest.json" else release["signature"])
+        media = "application/json" if name == "manifest.json" else "application/octet-stream"
+        return Response(data, media_type=media, headers={"Cache-Control": "no-cache"})
+
+    # --- publishing ----------------------------------------------------------------------
+    @app.post("/api/v1/publish")
+    async def publish_endpoint(request: Request):
+        # Token and size BEFORE the body is parsed: a stranger can't make us read 64 MB.
+        if not settings.publish_token:
+            raise HTTPException(503, "publishing is turned off here (no token configured)")
+        sent = request.headers.get("authorization", "")
+        if not hmac.compare_digest(sent.encode(), f"Bearer {settings.publish_token}".encode()):
+            raise HTTPException(401, "wrong or missing publish token")
+        limit = 4 * settings.max_file_bytes + 64 * 1024
+        try:
+            declared = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            declared = limit + 1
+        if declared > limit:
+            raise HTTPException(413, "upload too big")
+
+        form = await request.form(max_files=4, max_fields=4)
+        parts = {}
+        for field in ("manifest", "signature", "firmware", "factory"):
+            item = form.get(field)
+            if item is None or isinstance(item, str):
+                raise HTTPException(400, f"missing file '{field}'")
+            data = await item.read(settings.max_file_bytes + 1)
+            if len(data) > settings.max_file_bytes:
+                raise HTTPException(413, f"'{field}' is bigger than {settings.max_file_bytes} bytes")
+            parts[field] = data
+        upload = Upload(parts["manifest"], parts["signature"], parts["firmware"], parts["factory"])
+        with conn() as c:
+            try:
+                result = publish(c, settings, trusted_keys, upload)
+            except PublishError as e:
+                raise HTTPException(e.status, e.reason)
+        return JSONResponse(result, status_code=201 if result["new"] else 200)
+
+    @app.get("/healthz")
+    def healthz():
+        with conn() as c:
+            c.execute("SELECT 1").fetchone()
+        return {"ok": True}
+
+    return app

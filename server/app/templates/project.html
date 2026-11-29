@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} · PlonkFlash{% endblock %}
+{% block head %}
+  {% if stable %}<script type="module" src="/static/vendor/{{ esp_web_tools }}/install-button.js"></script>{% endif %}
+{% endblock %}
+{% block main %}
+  <p class="crumb"><a href="/">All projects</a></p>
+  <h1>{{ project.name }}</h1>
+  {% if project.description %}<p class="lede">{{ project.description }}</p>{% endif %}
+  <p class="meta"><span>For the {{ project.board }} ({{ project.chip }})</span></p>
+
+  {% if stable %}
+  <section class="flash">
+    <h2>Version {{ stable.version }}</h2>
+    {% if stable.notes %}<p>{{ stable.notes }}</p>{% endif %}
+    <esp-web-install-button manifest="/p/{{ project.id }}/webflash.json">
+      <button slot="activate" class="go">Flash {{ project.name }} {{ stable.version }}</button>
+      <p slot="unsupported" class="warn">This browser can't flash over USB. Use Chrome or Edge on a computer.</p>
+      <p slot="not-allowed" class="warn">Flashing needs a secure (https) page.</p>
+    </esp-web-install-button>
+    <p class="hint">Plug the board in over USB, press Flash, and pick its port.
+      Your saved settings are kept unless you tick "erase" in the dialog.</p>
+  </section>
+  {% else %}
+  <p class="empty">No release yet.</p>
+  {% endif %}
+
+  {% if releases %}
+  <section>
+    <h2>All releases</h2>
+    <table class="releases">
+      <thead><tr><th>Version</th><th>Released</th><th>Downloads</th><th>Signed by</th></tr></thead>
+      <tbody>
+      {% for r in releases %}
+        <tr>
+          <td>{{ r.version }}{% if stable and r.version == stable.version %} <span class="chip">current</span>{% endif %}</td>
+          <td>{{ r.released[:10] }}</td>
+          <td>
+            <a href="/files/{{ project.id }}/{{ r.version }}/factory.bin" download>factory.bin</a> ·
+            <a href="/files/{{ project.id }}/{{ r.version }}/firmware.bin" download>firmware.bin</a> ·
+            <a href="/files/{{ project.id }}/{{ r.version }}/manifest.json">manifest</a>
+          </td>
+          <td><code title="{{ r.key_fingerprint }}">{{ r.key_fingerprint[7:15] }}…</code></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+{% endblock %}
