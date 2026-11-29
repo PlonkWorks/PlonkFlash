@@ -24,15 +24,17 @@ RUN = 4242
 class FakeApi:
     """Answers the three calls check_provenance makes, from dicts the test can break."""
 
-    def __init__(self, run, main_sha=MAIN, artifacts=None):
-        self.run, self.main_sha = run, main_sha
+    def __init__(self, run, newest_id=RUN, newest_sha=MAIN, artifacts=None, newest=None):
+        self.run = run
+        # The newest release.yml run for a push to main (what "main right now" means here).
+        self.newest = newest if newest is not None else [{"id": newest_id, "head_sha": newest_sha}]
         self.artifacts = artifacts if artifacts is not None else [{"name": "release", "expired": False}]
 
     def get_json(self, path):
         if path == f"/repos/PlonkWorks/PlonkWave/actions/runs/{RUN}":
             return self.run
-        if path == "/repos/PlonkWorks/PlonkWave/branches/main":
-            return {"commit": {"sha": self.main_sha}}
+        if path == "/repos/PlonkWorks/PlonkWave/actions/workflows/release.yml/runs?branch=main&event=push&per_page=1":
+            return {"workflow_runs": self.newest}
         if path == f"/repos/PlonkWorks/PlonkWave/actions/runs/{RUN}/artifacts":
             return {"artifacts": self.artifacts}
         raise AssertionError(f"unexpected API call {path}")
@@ -68,7 +70,7 @@ def test_the_workflow_path_may_carry_a_ref_suffix():
     ({"head_branch": "feat/evil"}, "not main"),
     ({"conclusion": "failure"}, "hasn't succeeded"),
     ({"status": "in_progress", "conclusion": None}, "hasn't succeeded"),
-    ({"head_sha": OLD}, "main is now"),
+    ({"head_sha": OLD}, "a newer release run exists"),
 ])
 def test_anything_else_is_refused_before_download(change, why):
     with pytest.raises(release_check.Refused, match=why):
@@ -76,8 +78,35 @@ def test_anything_else_is_refused_before_download(change, why):
 
 
 def test_an_older_release_run_cant_be_replayed_once_main_moves_on():
-    with pytest.raises(release_check.Refused, match="main is now"):
-        release_check.check_provenance(FakeApi(GOOD_RUN, main_sha=OLD), "PlonkWave", RUN)
+    # main moved on (a newer push ran release.yml again), so this older run can't be signed.
+    with pytest.raises(release_check.Refused, match="a newer release run exists"):
+        release_check.check_provenance(FakeApi(GOOD_RUN, newest_id=RUN + 1, newest_sha=OLD), "PlonkWave", RUN)
+
+
+def test_a_workflow_with_no_runs_on_main_is_refused():
+    with pytest.raises(release_check.Refused, match="no runs on main"):
+        release_check.check_provenance(FakeApi(GOOD_RUN, newest=[]), "PlonkWave", RUN)
+
+
+def test_an_api_error_is_a_clear_refusal_not_a_traceback(monkeypatch):
+    import urllib.error
+
+    def forbidden(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+    monkeypatch.setattr(release_check.urllib.request, "urlopen", forbidden)
+    api = release_check.Api("a-token")
+    with pytest.raises(release_check.Refused, match="answered 403"):
+        api.get_json("/repos/PlonkWorks/PlonkWave/branches/main")
+    # ...and through the command line it's exit 1 with that message, like any refusal.
+    monkeypatch.setenv("GH_TOKEN", "a-token")
+    assert release_check.main(["provenance", "--repo", "PlonkWave", "--run-id", "1"]) == 1
+
+
+def test_the_outputs_go_to_github_output_without_tee(monkeypatch, tmp_path):
+    out = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    assert release_check.main(["provenance", "--repo", "PlonkWave", "--run-id", str(RUN)], api=FakeApi(GOOD_RUN)) == 0
+    assert out.read_text() == f"head_sha={MAIN}\nartifact=release\n"
 
 
 @pytest.mark.parametrize("artifacts, why", [

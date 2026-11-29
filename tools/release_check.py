@@ -8,7 +8,9 @@ BEFORE anyone is asked to approve it, then writes the manifest that gets signed.
           - the repo is in ci/projects.json
           - the run is that repo's own release workflow (projects.json "workflow")
           - it was triggered by a push to main, and it succeeded
-          - it built the commit that is main RIGHT NOW (an older run can't be replayed)
+          - it's the NEWEST run of that workflow on main (every push to main runs it, even
+            with no version bump), so it built main as it is now and an older run can't be
+            replayed. Uses only the Actions API, which is all FIRMWARE_READ_TOKEN may read.
           - it uploaded the release artifact (projects.json "artifact"), and that hasn't expired
         Prints head_sha=... and artifact=... for $GITHUB_OUTPUT.
 
@@ -31,6 +33,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -62,8 +65,13 @@ class Api:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         })
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as e:
+            # A clear refusal, not a traceback. 403/404 usually means the token can't see this.
+            raise Refused(f"GitHub's API answered {e.code} for {path} "
+                          "(is FIRMWARE_READ_TOKEN allowed to read this repo's Actions?)")
 
 
 def load_projects():
@@ -98,9 +106,16 @@ def check_provenance(api, repo: str, run_id: int) -> dict:
     need(run.get("status") == "completed" and run.get("conclusion") == "success",
          f"it hasn't succeeded (status {run.get('status')}, conclusion {run.get('conclusion')})")
 
-    main_now = api.get_json(f"/repos/{full}/branches/main")["commit"]["sha"]
-    need(run.get("head_sha") == main_now,
-         f"it built {run.get('head_sha', '')[:7]}, but main is now {main_now[:7]} (sign the newest release run)")
+    # The newest run of the release workflow for a push to main IS main as it is now: every
+    # push to main starts one. (The branch API would say it directly, but needs Contents: read,
+    # which this token deliberately doesn't have.)
+    workflow_file = cfg["workflow"].rsplit("/", 1)[-1]
+    newest = api.get_json(f"/repos/{full}/actions/workflows/{workflow_file}/runs"
+                          "?branch=main&event=push&per_page=1")["workflow_runs"]
+    need(len(newest) == 1, "its workflow has no runs on main")
+    need(newest[0].get("id") == run_id and newest[0].get("head_sha") == run.get("head_sha"),
+         f"a newer release run exists ({newest[0].get('id')}, commit {str(newest[0].get('head_sha'))[:7]}): "
+         "only the newest build of main can be signed")
 
     artifacts = api.get_json(f"/repos/{full}/actions/runs/{run_id}/artifacts")["artifacts"]
     found = [a for a in artifacts if a.get("name") == cfg["artifact"]]
@@ -196,8 +211,13 @@ def main(argv=None, api=None):
         if args.command == "provenance":
             api = api or Api(os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_API_URL", "https://api.github.com"))
             facts = check_provenance(api, args.repo, args.run_id)
-            print(f"head_sha={facts['head_sha']}")
-            print(f"artifact={facts['artifact']}")
+            lines = [f"head_sha={facts['head_sha']}", f"artifact={facts['artifact']}"]
+            print("\n".join(lines))
+            # Write the step outputs ourselves: piping into `tee` would hide a failure here.
+            out = os.environ.get("GITHUB_OUTPUT")
+            if out:
+                with open(out, "a") as f:
+                    f.write("\n".join(lines) + "\n")
         else:
             if not re.fullmatch(r"[0-9a-f]{40}", args.head_sha):
                 raise Refused("--head-sha must be a full commit id")
