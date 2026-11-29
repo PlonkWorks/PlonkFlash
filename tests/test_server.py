@@ -219,6 +219,7 @@ def test_an_oversized_file_is_refused(env, monkeypatch):
 @pytest.mark.parametrize("path", [
     "/files/plonkwave/1.2.0/../../plonkflash.sqlite3", "/files/plonkwave/1.2.0/%2e%2e%2fplonkflash.sqlite3",
     "/files/plonkwave/1.2.0/other.bin", "/files/plonkwave/9.9.9/factory.bin", "/files/.hidden/1.2.0/factory.bin",
+    "/files/plonkwave/v1.2.0/factory.bin", "/files/plonkwave/1.2.0.1/factory.bin",
     "/p/nothing-here", "/p/nothing-here/webflash.json", "/ota/v1/plonkwave/nightly/manifest.json",
 ])
 def test_anything_but_a_real_release_file_is_404(client, env, path):

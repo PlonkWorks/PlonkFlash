@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from plonkmanifest import VERSION_RE
 
 from app import config, db, store
 from app.paths import safe_component
@@ -108,19 +109,26 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     # --- release files -------------------------------------------------------------------
     @app.get("/files/{project_id}/{version}/{name}")
     def release_file(project_id: str, version: str, name: str):
-        if name not in store.RELEASE_FILES:
+        # The URL only CHOOSES a release and a file. The path is built from values this code and
+        # the database own: the file name from our own list, and the project + version from the
+        # stored release row. So nothing typed into a URL ever reaches the filesystem, even if a
+        # check below were ever wrong. (CodeQL's path-injection rule flagged the earlier version,
+        # which joined the URL's own strings, guarded only by our checks.)
+        if name not in store.RELEASE_FILES or not VERSION_RE.fullmatch(version):
             raise HTTPException(404)
+        stored_name = store.RELEASE_FILES[store.RELEASE_FILES.index(name)]
         with conn() as c:
             project = public_project(c, project_id)
-            if db.get_release(c, project["id"], version) is None:
-                raise HTTPException(404)
+            release = db.get_release(c, project["id"], version)
+        if release is None:
+            raise HTTPException(404)
         try:
-            path = store.release_path(settings.files_dir, project["id"], version, name)
+            path = store.release_path(settings.files_dir, release["project_id"], release["version"], stored_name)
         except ValueError:
             raise HTTPException(404)
         if not path.is_file():
             raise HTTPException(404)
-        media = "application/json" if name == "manifest.json" else "application/octet-stream"
+        media = "application/json" if stored_name == "manifest.json" else "application/octet-stream"
         return FileResponse(path, media_type=media, headers={"Cache-Control": IMMUTABLE})
 
     @app.get("/ota/v1/{project_id}/{channel}/{name}")
