@@ -1,0 +1,153 @@
+name: sign
+
+# Central signing (docs/PLAN.md, Update 1). Started BY HAND by Aaron after a firmware release
+# build; the "🔏 Sign" issue that build opens has the exact line:
+#
+#     gh workflow run sign.yml -R PlonkWorks/PlonkFlash -f repo=PlonkWave -f run_id=<id>
+#
+#   check    environment "check" (main only): FIRMWARE_READ_TOKEN, read-only. Asks GitHub's API
+#            where the build came from, downloads it, writes the manifest, and shows the approver
+#            a table of exactly what would be signed.
+#   sign     environment "release" (main only, AARON APPROVES): the signing key. Runs only our
+#            own stdlib Python + openssl. No cache. Checks its own signature against the COMMITTED
+#            public key, and the image hashes against the manifest.
+#   publish  environment "publish" (main only): the publish token. curl only.
+#
+# Every secret lives in an environment limited to main. workflow_dispatch can run this file from
+# any branch, but a run from anywhere else gets no secret at all. Inputs reach shell steps only
+# through env (never ${{ }} inside run:), so a crafted input can't become a command.
+# Actions are pinned to full commit SHAs. This repo is public: never add pull_request_target.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Firmware repo"
+        required: true
+        type: choice
+        options: [PlonkWave]
+      run_id:
+        description: "The release run id (it's in the Sign issue)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign            # one signing at a time
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check where the build came from
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: check
+    outputs:
+      head_sha: ${{ steps.provenance.outputs.head_sha }}
+    steps:
+      - name: Checkout (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Provenance, from GitHub's API (before anything is downloaded)
+        id: provenance
+        env:
+          GH_TOKEN: ${{ secrets.FIRMWARE_READ_TOKEN }}
+          REPO: ${{ inputs.repo }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: python3 tools/release_check.py provenance --repo "$REPO" --run-id "$RUN_ID" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Download the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.provenance.outputs.artifact }}
+          path: build
+          repository: PlonkWorks/${{ inputs.repo }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.FIRMWARE_READ_TOKEN }}
+
+      - name: The manifest, and the table the approver sees
+        env:
+          REPO: ${{ inputs.repo }}
+          RUN_ID: ${{ inputs.run_id }}
+          HEAD_SHA: ${{ steps.provenance.outputs.head_sha }}
+        run: |
+          python3 tools/release_check.py manifest --repo "$REPO" --run-id "$RUN_ID" \
+              --head-sha "$HEAD_SHA" --images build --out to-sign
+          cp build/firmware.bin build/factory.bin to-sign/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: to-sign
+          path: to-sign/
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    name: sign (needs Aaron's approval)
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - name: Checkout (main), for plonk-release and the committed public key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: to-sign
+          path: to-sign
+
+      - name: Sign, then check the signature and both images against the committed key
+        env:
+          PLONK_RELEASE_SIGNING_KEY: ${{ secrets.PLONK_RELEASE_SIGNING_KEY }}
+        run: |
+          python3 tools/plonk-release sign --manifest to-sign/manifest.json --out to-sign/manifest.sig \
+              --key-env PLONK_RELEASE_SIGNING_KEY --pubkey keys/release-current.pub.pem
+          python3 tools/plonk-release verify --manifest to-sign/manifest.json --sig to-sign/manifest.sig \
+              --pubkey keys/release-current.pub.pem --ota to-sign/firmware.bin --factory to-sign/factory.bin
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: to-sign/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: publish to flash.plonklab.com
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: publish
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: signed
+
+      - name: Publish (curl only)
+        env:
+          TOKEN: ${{ secrets.PLONKFLASH_PUBLISH_TOKEN }}
+        run: |
+          code=$(curl -sS -o response.json -w '%{http_code}' --max-time 120 \
+              -H "Authorization: Bearer $TOKEN" \
+              -F "manifest=@signed/manifest.json" -F "signature=@signed/manifest.sig" \
+              -F "firmware=@signed/firmware.bin" -F "factory=@signed/factory.bin" \
+              https://flash.plonklab.com/api/v1/publish)
+          echo "PlonkFlash answered $code: $(cat response.json)"
+          [ "$code" = 201 ] || [ "$code" = 200 ]
+
+      - name: It's live
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("signed/manifest.json"))["version"])')
+          project=$(python3 -c 'import json; print(json.load(open("signed/manifest.json"))["project"])')
+          live=$(curl -fsS "https://flash.plonklab.com/p/$project/webflash.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+          echo "flash.plonklab.com now offers $project $live"
+          [ "$live" = "$version" ]
+          echo "### Published $project $version: https://flash.plonklab.com/p/$project" >> "$GITHUB_STEP_SUMMARY"
