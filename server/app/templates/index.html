@@ -1,24 +1,40 @@
 {% extends "base.html" %}
 {% block main %}
-  <h1>Flash a PlonkWorks device</h1>
-  <p class="lede">Pick a project, plug the board into this computer over USB, and press Flash.</p>
+  <section class="hero"><div class="wrap">
+    <div class="blockstrip">░▒▓ FIRMWARE · SIGNED · FLASHED FROM YOUR BROWSER ▓▒░</div>
+    <h1 class="logobig">PLONKFLASH</h1>
+    <p class="tagline">Flash a PlonkWorks device, straight from the browser.<span class="cursor" aria-hidden="true"></span></p>
+    <p class="intro">Pick a project, plug the board into this computer over <strong>USB</strong>, and press
+      <strong>Flash</strong>. Every image here is <strong>signed</strong> with the PlonkWorks release key, and
+      checked before it's published.</p>
+    <div class="connect">
+      <span class="dim">PLONKFLASH · FIRMWARE HUB</span><br>
+      <span class="ok">● ONLINE · {{ projects|length }} PROJECT{{ "" if projects|length == 1 else "S" }}</span><br>
+      <span class="purple">YOU NEED</span> <span class="dim">Chrome or Edge, and a USB cable</span><span class="cursor" aria-hidden="true"></span>
+    </div>
+  </div></section>
 
-  {% if projects %}
-  <ul class="cards">
-    {% for p in projects %}
-    <li class="card">
-      <a href="/p/{{ p.id }}">
-        <h2>{{ p.name }}</h2>
-        <p>{{ p.description }}</p>
-        <p class="meta">
-          {% if p.stable_version %}<span class="chip">v{{ p.stable_version }}</span>{% else %}<span class="chip off">no release yet</span>{% endif %}
-          <span>{{ p.chip }} · {{ p.board }}</span>
-        </p>
-      </a>
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p class="empty">Nothing to flash yet.</p>
-  {% endif %}
+  <section class="sec"><div class="wrap">
+    <p class="sec-eyebrow">Main menu</p>
+    <div class="panel">
+      <div class="panel-h">▚ FIRMWARE<span class="rule" aria-hidden="true">════════════════════════════════════════════════════════</span>[ PICK ONE ]</div>
+      {% if projects %}
+      <div class="areas-grid">
+        {% for p in projects %}
+        <a class="menu-row" href="/p/{{ p.id }}">
+          <span class="mkey">{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[loop.index0] if loop.index0 < 26 else "?" }}</span>
+          <span>
+            <span class="mname">{{ p.name }}</span>
+            {% if p.description %}<span class="mdesc">{{ p.description }}</span>{% endif %}
+            <span class="mdesc">{{ p.board }} · {{ p.chip }}</span>
+          </span>
+          <span class="mcount">{% if p.stable_version %}v{{ p.stable_version }} ▸{% else %}no release yet{% endif %}</span>
+        </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="empty">Nothing to flash yet.</p>
+      {% endif %}
+    </div>
+  </div></section>
 {% endblock %}

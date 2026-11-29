@@ -3,21 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}PlonkFlash{% endblock %}</title>
+  <title>{% block title %}PLONKFLASH · Flash a PlonkWorks device{% endblock %}</title>
   <link rel="stylesheet" href="/static/site.css">
   {% block head %}{% endblock %}
 </head>
 <body>
-  <header class="top">
-    <a class="brand" href="/">Plonk<span>Flash</span></a>
-    <span class="tag">firmware for PlonkWorks devices</span>
+  <div class="scanfx" aria-hidden="true"></div>
+  <header>
+    <div class="topbar">
+      <span class="pink">◆ PLONKLAB</span>
+      <span class="dim">flash.plonklab.com</span>
+      <span><span class="ok">●</span> SIGNED RELEASES ONLY</span>
+    </div>
+    <div class="navbar"><div class="wrap fx ac jb">
+      <a href="/" class="wordmark">PLONKFLASH</a>
+      <nav class="navlinks" aria-label="Site">
+        <a href="/" class="navlink{% if request.url.path == '/' %} active{% endif %}">Firmware</a>
+        <a href="https://plonklab.com/" class="navlink">PlonkLab ↗</a>
+      </nav>
+    </div></div>
   </header>
   <main>
     {% block main %}{% endblock %}
   </main>
-  <footer class="foot">
-    Every release here is signed by PlonkWorks' release key and checked before it's published.
-    Flashing over USB needs Chrome or Edge on a computer.
-  </footer>
+  <footer class="footer"><div class="wrap">
+    <div class="nocarrier">▓▒░ END OF LINE ░▒▓</div>
+    <div class="foot-line">Every release here is signed by the PlonkWorks release key and checked before it's published.</div>
+    <div class="foot-line">Flashing over USB needs Chrome or Edge on a computer · <a href="https://plonklab.com/">▸ plonklab.com</a></div>
+  </div></footer>
 </body>
 </html>
