@@ -88,10 +88,11 @@ jobs:
           REPO: ${{ inputs.repo }}
           RUN_ID: ${{ inputs.run_id }}
           HEAD_SHA: ${{ steps.provenance.outputs.head_sha }}
+        # Writes to-sign/manifest.json and copies the two images (PlonkWave-factory-1.0.2.bin,
+        # PlonkWave-Launcher-1.0.2.bin) beside it, refusing a build that doesn't use those names.
         run: |
           python3 tools/release_check.py manifest --repo "$REPO" --run-id "$RUN_ID" \
               --head-sha "$HEAD_SHA" --images build --out to-sign
-          cp build/firmware.bin build/factory.bin to-sign/
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -124,7 +125,7 @@ jobs:
           python3 tools/plonk-release sign --manifest to-sign/manifest.json --out to-sign/manifest.sig \
               --key-env PLONK_RELEASE_SIGNING_KEY --pubkey keys/release-current.pub.pem
           python3 tools/plonk-release verify --manifest to-sign/manifest.json --sig to-sign/manifest.sig \
-              --pubkey keys/release-current.pub.pem --ota to-sign/firmware.bin --factory to-sign/factory.bin
+              --pubkey keys/release-current.pub.pem --images to-sign
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -148,11 +149,16 @@ jobs:
       - name: Publish (curl only)
         env:
           TOKEN: ${{ secrets.PLONKFLASH_PUBLISH_TOKEN }}
+        # The image file names come from the signed manifest's URLs. The sign job already checked
+        # them (letters, digits, . _ - only), so they're safe in a curl -F value.
         run: |
+          name_of() { python3 -c 'import json,sys; print(json.load(open("signed/manifest.json"))[sys.argv[1]]["url"].rsplit("/", 1)[1])' "$1"; }
+          ota=$(name_of ota)
+          factory=$(name_of factory)
           code=$(curl -sS -o response.json -w '%{http_code}' --max-time 120 \
               -H "Authorization: Bearer $TOKEN" \
               -F "manifest=@signed/manifest.json" -F "signature=@signed/manifest.sig" \
-              -F "firmware=@signed/firmware.bin" -F "factory=@signed/factory.bin" \
+              -F "firmware=@signed/$ota" -F "factory=@signed/$factory" \
               https://flash.plonklab.com/api/v1/publish)
           echo "PlonkFlash answered $code: $(cat response.json)"
           [ "$code" = 201 ] || [ "$code" = 200 ]

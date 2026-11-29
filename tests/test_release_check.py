@@ -161,13 +161,18 @@ def test_the_command_line_prints_outputs_for_github(capsys):
 
 
 # --- the manifest ------------------------------------------------------------------------------
+# The release names (plonkmanifest.image_file_names) for the build below.
+FACTORY = "PlonkWave-factory-1.0.1.bin"
+LAUNCHER = "PlonkWave-Launcher-1.0.1.bin"
+
+
 @pytest.fixture
 def build(tmp_path):
     """What PlonkWave's release workflow uploads."""
     images = tmp_path / "build"
     images.mkdir()
-    (images / "firmware.bin").write_bytes(os.urandom(2048))
-    (images / "factory.bin").write_bytes(os.urandom(4096))
+    (images / LAUNCHER).write_bytes(os.urandom(2048))
+    (images / FACTORY).write_bytes(os.urandom(4096))
     (images / "build-info.json").write_text(json.dumps(
         {"project": "plonkwave", "version": "1.0.1", "commit": MAIN, "run_id": RUN, "notes": "First signed release."}))
     return images
@@ -180,8 +185,21 @@ def test_the_manifest_takes_chip_and_board_from_projects_json_and_records_the_so
     assert (m["project"], m["version"], m["chip"], m["board"]) == ("plonkwave", "1.0.1", "ESP32-S3", "m5stack-cores3")
     assert m["source"] == {"repo": "PlonkWorks/PlonkWave", "commit": MAIN, "run_id": RUN}
     assert m["notes"] == "First signed release."
-    assert m["factory"]["sha256"] == hashlib.sha256((build / "factory.bin").read_bytes()).hexdigest()
-    assert facts["factory"][1] == m["factory"]["sha256"]
+    assert m["factory"]["sha256"] == hashlib.sha256((build / FACTORY).read_bytes()).hexdigest()
+    assert facts["factory"] == (FACTORY, 4096, m["factory"]["sha256"])
+
+
+def test_the_signed_urls_carry_the_release_names(build, tmp_path, tool):
+    release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+    _, m = tool.load_manifest(tmp_path / "out" / "manifest.json")
+    assert m["factory"]["url"] == f"https://flash.plonklab.com/files/plonkwave/1.0.1/{FACTORY}"
+    assert m["ota"]["url"] == f"https://ota.plonklab.com/files/plonkwave/1.0.1/{LAUNCHER}"
+
+
+def test_both_images_are_copied_beside_the_manifest_for_the_sign_job(build, tmp_path):
+    release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+    for name in (FACTORY, LAUNCHER):
+        assert (tmp_path / "out" / name).read_bytes() == (build / name).read_bytes()
 
 
 def test_the_written_manifest_signs_and_verifies_end_to_end(build, tmp_path, run):
@@ -190,8 +208,8 @@ def test_the_written_manifest_signs_and_verifies_end_to_end(build, tmp_path, run
     assert run("keygen", "--out-dir", keys, "--name", "k") == 0
     m, sig = tmp_path / "out" / "manifest.json", tmp_path / "out" / "manifest.sig"
     assert run("sign", "--manifest", m, "--out", sig, "--key-file", keys / "k.pem", "--pubkey", keys / "k.pub.pem") == 0
-    assert run("verify", "--manifest", m, "--sig", sig, "--pubkey", keys / "k.pub.pem",
-               "--ota", build / "firmware.bin", "--factory", build / "factory.bin") == 0
+    # Exactly what sign.yml runs: the images found by the names the manifest gives.
+    assert run("verify", "--manifest", m, "--sig", sig, "--pubkey", keys / "k.pub.pem", "--images", tmp_path / "out") == 0
 
 
 @pytest.mark.parametrize("info_change, why", [
@@ -210,16 +228,42 @@ def test_build_info_that_disagrees_is_refused(build, tmp_path, info_change, why)
 
 
 def test_a_missing_or_symlinked_image_is_refused(build, tmp_path):
-    (build / "factory.bin").unlink()
-    with pytest.raises(release_check.Refused, match="factory.bin"):
+    (build / FACTORY).unlink()
+    with pytest.raises(release_check.Refused, match=FACTORY):
         release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
-    (build / "factory.bin").symlink_to(build / "firmware.bin")
-    with pytest.raises(release_check.Refused, match="factory.bin"):
+    (build / FACTORY).symlink_to(build / LAUNCHER)
+    with pytest.raises(release_check.Refused, match=FACTORY):
         release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
 
 
-def test_the_approver_sees_version_commit_and_both_hashes(build, tmp_path):
+def test_a_build_with_the_old_names_is_refused(build, tmp_path):
+    """firmware.bin / factory.bin say nothing once downloaded (Aaron, 2026-11-29)."""
+    (build / LAUNCHER).rename(build / "firmware.bin")
+    (build / FACTORY).rename(build / "factory.bin")
+    with pytest.raises(release_check.Refused, match="no regular file PlonkWave-Launcher-1.0.1.bin"):
+        release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+
+
+def test_images_named_for_another_version_are_refused(build, tmp_path):
+    """The names must match the version the build says it is."""
+    info = json.loads((build / "build-info.json").read_text())
+    info["version"] = "1.0.2"
+    (build / "build-info.json").write_text(json.dumps(info))
+    with pytest.raises(release_check.Refused, match="PlonkWave-Launcher-1.0.2.bin"):
+        release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+
+
+def test_a_project_name_that_isnt_the_id_with_capitals_is_refused(build, tmp_path, monkeypatch):
+    projects = release_check.load_projects()
+    projects["PlonkWave"] = dict(projects["PlonkWave"], name="Plonk_Wave")
+    monkeypatch.setattr(release_check, "load_projects", lambda: projects)
+    with pytest.raises(release_check.Refused, match="projects.json PlonkWave"):
+        release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
+
+
+def test_the_approver_sees_version_commit_and_both_files(build, tmp_path):
     facts = release_check.write_manifest("PlonkWave", RUN, MAIN, build, tmp_path / "out")
     text = release_check.summary_markdown("PlonkWave", facts)
     assert "**1.0.1**" in text and MAIN[:7] in text and str(RUN) in text
-    assert facts["firmware"][1] in text and facts["factory"][1] in text
+    for name, _, sha in (facts["factory"], facts["ota"]):
+        assert f"| {name} |" in text and sha in text

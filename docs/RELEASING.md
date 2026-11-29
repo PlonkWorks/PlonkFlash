@@ -11,7 +11,8 @@ it. The design (central signing) is in `docs/PLAN.md`, Update 1. The keys are in
  1. bump VERSION on develop,
     merge develop -> main
  2. release.yml builds (no secrets):
-    firmware.bin, factory.bin, build-info.json
+    <Name>-factory-x.y.z.bin,
+    <Name>-Launcher-x.y.z.bin, build-info.json
     -> artifact "release"
     and opens "🔏 Sign <Repo> x.y.z"  ──────▶  3. Aaron runs the command from the issue:
                                                   GH_TOKEN=$(gh auth token -u plonklab) \
@@ -39,7 +40,9 @@ workflows, hence `GH_TOKEN=$(gh auth token -u plonklab)`.
   built nothing and don't count, but a newer release build makes an older one unsignable, so
   an old release can't be replayed (and the server refuses any version that isn't newer);
 - a missing or expired artifact;
-- a `build-info.json` that disagrees with GitHub's own record.
+- a `build-info.json` that disagrees with GitHub's own record;
+- images not named **`<Name>-factory-<version>.bin`** and **`<Name>-Launcher-<version>.bin`**
+  (`docs/MANIFEST.md`, "Image file names"). `<Name>` is the repo's `name` in `ci/projects.json`.
 
 The chip and board in the manifest come from `ci/projects.json`, never from the build.
 
@@ -106,7 +109,9 @@ answers **401** (a token is configured, and you didn't send it). **503** means t
 ## Adding a firmware repo
 
 That's the onboarding skill (step 4e). In short:
-- the repo gets a `release.yml` like PlonkWave's;
-- it gets an entry in `ci/projects.json` and a `choice` option in `sign.yml`;
+- the repo gets a `release.yml` like PlonkWave's, whose artifact holds
+  `<Name>-factory-<version>.bin`, `<Name>-Launcher-<version>.bin` and `build-info.json`;
+- it gets an entry in `ci/projects.json` (with its `name`, the project id with capitals) and a
+  `choice` option in `sign.yml`;
 - the project is registered on the server (`plonkflash-admin project add`);
 - `FIRMWARE_READ_TOKEN` gets access to that repo.

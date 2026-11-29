@@ -1,50 +1,83 @@
 {% extends "base.html" %}
-{% block title %}{{ project.name }} · PlonkFlash{% endblock %}
+{% block title %}{{ project.name }} · PLONKFLASH{% endblock %}
 {% block head %}
   {% if stable %}<script type="module" src="/static/vendor/{{ esp_web_tools }}/install-button.js"></script>{% endif %}
 {% endblock %}
 {% block main %}
-  <p class="crumb"><a href="/">All projects</a></p>
-  <h1>{{ project.name }}</h1>
-  {% if project.description %}<p class="lede">{{ project.description }}</p>{% endif %}
-  <p class="meta"><span>For the {{ project.board }} ({{ project.chip }})</span></p>
+  <section class="post-head"><div class="wrap">
+    <a class="backlink" href="/">◂ All firmware</a>
+    <div class="post-meta">
+      <span class="chip tag">{{ project.chip }}</span>
+      <span class="chip">{{ project.board }}</span>
+      {% if stable %}<span class="chip good">v{{ stable.version }}</span>{% endif %}
+    </div>
+    <h1 class="post-title">{{ project.name }}</h1>
+    {% if project.description %}<p class="intro">{{ project.description }}</p>{% endif %}
+  </div></section>
 
-  {% if stable %}
-  <section class="flash">
-    <h2>Version {{ stable.version }}</h2>
-    {% if stable.notes %}<p>{{ stable.notes }}</p>{% endif %}
-    <esp-web-install-button manifest="/p/{{ project.id }}/webflash.json">
-      <button slot="activate" class="go">Flash {{ project.name }} {{ stable.version }}</button>
-      <p slot="unsupported" class="warn">This browser can't flash over USB. Use Chrome or Edge on a computer.</p>
-      <p slot="not-allowed" class="warn">Flashing needs a secure (https) page.</p>
-    </esp-web-install-button>
-    <p class="hint">Plug the board in over USB, press Flash, and pick its port.
-      Your saved settings are kept unless you tick "erase" in the dialog.</p>
-  </section>
-  {% else %}
-  <p class="empty">No release yet.</p>
-  {% endif %}
+  <section class="sec tight"><div class="wrap cols">
+    <div>
+      <div class="panel">
+        <div class="panel-h">▚ FLASH<span class="rule" aria-hidden="true">══════════════════════════════════════════</span>[ USB ]</div>
+        <div class="panel-b">
+          {% if stable %}
+          <p class="version">Version {{ stable.version }}</p>
+          {% if stable.notes %}<p class="excerpt">{{ stable.notes }}</p>{% endif %}
+          <esp-web-install-button manifest="/p/{{ project.id }}/webflash.json">
+            <button slot="activate" class="btn">▸ Flash {{ project.name }} {{ stable.version }}</button>
+            <p slot="unsupported" class="alert">This browser can't flash over USB. Use Chrome or Edge on a computer.</p>
+            <p slot="not-allowed" class="alert">Flashing needs a secure (https) page.</p>
+          </esp-web-install-button>
+          <ol class="steps">
+            <li>Plug the board into this computer over USB.</li>
+            <li>Press Flash, and pick the board's port.</li>
+            <li>Leave "erase" unticked to keep the board's saved settings.</li>
+          </ol>
+          {% else %}
+          <p class="empty">No release yet.</p>
+          {% endif %}
+        </div>
+      </div>
 
-  {% if releases %}
-  <section>
-    <h2>All releases</h2>
-    <table class="releases">
-      <thead><tr><th>Version</th><th>Released</th><th>Downloads</th><th>Signed by</th></tr></thead>
-      <tbody>
-      {% for r in releases %}
-        <tr>
-          <td>{{ r.version }}{% if stable and r.version == stable.version %} <span class="chip">current</span>{% endif %}</td>
-          <td>{{ r.released[:10] }}</td>
-          <td>
-            <a href="/files/{{ project.id }}/{{ r.version }}/factory.bin" download>factory.bin</a> ·
-            <a href="/files/{{ project.id }}/{{ r.version }}/firmware.bin" download>firmware.bin</a> ·
-            <a href="/files/{{ project.id }}/{{ r.version }}/manifest.json">manifest</a>
-          </td>
-          <td><code title="{{ r.key_fingerprint }}">{{ r.key_fingerprint[7:15] }}…</code></td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </section>
-  {% endif %}
+      {% if releases %}
+      <div class="panel">
+        <div class="panel-h">▚ ALL RELEASES<span class="rule" aria-hidden="true">════════════════════════════════════</span>[ {{ releases|length }} ]</div>
+        <table class="releases">
+          <thead><tr><th>Version</th><th>Released</th><th>Downloads</th><th>Signed by</th></tr></thead>
+          <tbody>
+          {% for r in releases %}
+            <tr>
+              <td>{{ r.version }}{% if stable and r.version == stable.version %} <span class="chip good">current</span>{% endif %}</td>
+              <td class="dim">{{ r.released[:10] }}</td>
+              <td>
+                {% set names = images[r.version] %}
+                <a href="/files/{{ project.id }}/{{ r.version }}/{{ names.factory }}" download title="{{ names.factory }}: the complete install, at 0x0">factory</a> ·
+                <a href="/files/{{ project.id }}/{{ r.version }}/{{ names.ota }}" download title="{{ names.ota }}: the app alone, for bmorcelli's Launcher">Launcher</a> ·
+                <a href="/files/{{ project.id }}/{{ r.version }}/manifest.json">manifest</a>
+              </td>
+              <td><code title="{{ r.key_fingerprint }}">{{ r.key_fingerprint[7:15] }}…</code></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+
+    <aside>
+      <div class="panel">
+        <div class="panel-h">▚ DETAILS<span class="rule" aria-hidden="true">══════════</span></div>
+        <div class="panel-b">
+          <div class="kv"><span class="k">Board</span><span class="v">{{ project.board }}</span></div>
+          <div class="kv"><span class="k">Chip</span><span class="v">{{ project.chip }}</span></div>
+          {% if stable %}
+          <div class="kv"><span class="k">Current</span><span class="v ok">v{{ stable.version }}</span></div>
+          <div class="kv"><span class="k">Released</span><span class="v">{{ stable.released[:10] }}</span></div>
+          <div class="kv"><span class="k">Signed by</span><span class="v"><code title="{{ stable.key_fingerprint }}">{{ stable.key_fingerprint[7:15] }}…</code></span></div>
+          {% endif %}
+          <div class="now"><span class="dim">▸ KEEPS YOUR SETTINGS</span><br>unless you tick "erase" in the flash dialog</div>
+        </div>
+      </div>
+    </aside>
+  </div></section>
 {% endblock %}

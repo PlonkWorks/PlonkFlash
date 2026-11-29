@@ -47,9 +47,18 @@ def client(env):
     return TestClient(create_app(env["settings"]))
 
 
-def release(key, version="1.2.0", project="plonkwave", chip="ESP32-S3", board="m5stack-cores3", notes="Test."):
-    """A signed release: (manifest bytes, signature, firmware, factory)."""
+def names_for(version, project="plonkwave"):
+    """The release names (plonkmanifest.image_file_names): (factory, Launcher)."""
+    name = {"plonkwave": "PlonkWave"}.get(project, project.capitalize())
+    return f"{name}-factory-{version}.bin", f"{name}-Launcher-{version}.bin"
+
+
+def release(key, version="1.2.0", project="plonkwave", chip="ESP32-S3", board="m5stack-cores3", notes="Test.",
+            legacy_names=False):
+    """A signed release: (manifest bytes, signature, firmware, factory). legacy_names: like the
+    releases signed before the naming rule (PlonkWave 1.0.1), firmware.bin and factory.bin."""
     firmware, factory = os.urandom(3000), os.urandom(5000)
+    factory_name, ota_name = ("factory.bin", "firmware.bin") if legacy_names else names_for(version, project)
 
     def image(data, host, name):
         return {"url": f"https://{host}/files/{project}/{version}/{name}", "size": len(data),
@@ -57,8 +66,8 @@ def release(key, version="1.2.0", project="plonkwave", chip="ESP32-S3", board="m
     manifest = manifest_bytes({
         "schema": 1, "project": project, "version": version, "chip": chip, "board": board,
         "released": "2026-11-29T10:00:00Z",
-        "ota": image(firmware, "ota.plonklab.com", "firmware.bin"),
-        "factory": image(factory, "flash.plonklab.com", "factory.bin"),
+        "ota": image(firmware, "ota.plonklab.com", ota_name),
+        "factory": image(factory, "flash.plonklab.com", factory_name),
         "notes": notes})
     signature = key.sign(manifest, ec.ECDSA(hashes.SHA256()))      # DER, like openssl writes
     return manifest, signature, firmware, factory
@@ -97,10 +106,10 @@ def test_a_signed_release_appears_everywhere(client, env):
     wf = client.get("/p/plonkwave/webflash.json").json()
     assert wf["name"] == "PlonkWave" and wf["version"] == "1.2.0"
     assert wf["builds"] == [{"chipFamily": "ESP32-S3",
-                             "parts": [{"path": "/files/plonkwave/1.2.0/factory.bin", "offset": 0}]}]
+                             "parts": [{"path": "/files/plonkwave/1.2.0/PlonkWave-factory-1.2.0.bin", "offset": 0}]}]
 
     for name, data in (("manifest.json", parts[0]), ("manifest.sig", parts[1]),
-                       ("firmware.bin", parts[2]), ("factory.bin", parts[3])):
+                       ("PlonkWave-Launcher-1.2.0.bin", parts[2]), ("PlonkWave-factory-1.2.0.bin", parts[3])):
         f = client.get(f"/files/plonkwave/1.2.0/{name}")
         assert f.status_code == 200 and f.content == data, name
         assert "immutable" in f.headers["cache-control"]
@@ -136,9 +145,49 @@ def test_a_newer_release_becomes_current_and_the_old_one_stays_downloadable(clie
     assert publish(client, old).status_code == 201
     assert publish(client, new).status_code == 201
     assert client.get("/p/plonkwave/webflash.json").json()["version"] == "1.3.0"
-    assert client.get("/files/plonkwave/1.2.0/factory.bin").content == old[3]
+    assert client.get("/files/plonkwave/1.2.0/PlonkWave-factory-1.2.0.bin").content == old[3]
     page = client.get("/p/plonkwave").text
     assert page.index("1.3.0") < page.index("1.2.0")       # newest first
+
+
+# --- file names: what each release's signed manifest says ------------------------------------------
+def test_the_page_links_each_release_by_its_own_names(client, env):
+    publish(client, release(env["key"], "1.0.1", legacy_names=True))
+    publish(client, release(env["key"], "1.0.2"))
+    page = client.get("/p/plonkwave").text
+    for path in ("/files/plonkwave/1.0.2/PlonkWave-factory-1.0.2.bin", "/files/plonkwave/1.0.2/PlonkWave-Launcher-1.0.2.bin",
+                 "/files/plonkwave/1.0.1/factory.bin", "/files/plonkwave/1.0.1/firmware.bin"):
+        assert f'href="{path}"' in page, path
+        assert client.get(path).status_code == 200, path
+
+
+def test_a_release_is_served_only_under_the_names_it_was_signed_with(client, env):
+    new = release(env["key"], "1.0.2")
+    publish(client, new)
+    assert client.get("/files/plonkwave/1.0.2/PlonkWave-Launcher-1.0.2.bin").content == new[2]
+    for name in ("firmware.bin", "factory.bin", "PlonkWave-Launcher-1.0.1.bin", "plonkwave-factory-1.0.2.bin"):
+        assert client.get(f"/files/plonkwave/1.0.2/{name}").status_code == 404, name
+
+
+def test_a_release_signed_before_the_naming_rule_keeps_its_names(client, env):
+    """PlonkWave 1.0.1's manifest is signed with firmware.bin / factory.bin: those keep working."""
+    old = release(env["key"], "1.0.1", legacy_names=True)
+    assert publish(client, old).status_code == 201
+    assert client.get("/files/plonkwave/1.0.1/firmware.bin").content == old[2]
+    assert client.get("/files/plonkwave/1.0.1/factory.bin").content == old[3]
+    assert client.get("/files/plonkwave/1.0.1/PlonkWave-factory-1.0.1.bin").status_code == 404
+    assert client.get("/p/plonkwave/webflash.json").json()["builds"][0]["parts"][0]["path"] == \
+        "/files/plonkwave/1.0.1/factory.bin"
+
+
+def test_a_manifest_whose_urls_are_not_where_the_server_serves_them_is_refused(client, env):
+    manifest, signature, firmware, factory = release(env["key"], "1.2.0")
+    m = json.loads(manifest)
+    m["ota"]["url"] = "https://ota.plonklab.com/downloads/PlonkWave-Launcher-1.2.0.bin"
+    moved = manifest_bytes(m)
+    r = publish(client, (moved, env["key"].sign(moved, ec.ECDSA(hashes.SHA256())), firmware, factory))
+    assert r.status_code == 400 and "/files/<project>/<version>/<file>" in r.text
+    assert nothing_stored(env)
 
 
 # --- every refusal, and that it stores nothing ---------------------------------------------------
@@ -218,7 +267,8 @@ def test_an_oversized_file_is_refused(env, monkeypatch):
 # --- serving: only real release files of public projects -------------------------------------------
 @pytest.mark.parametrize("path", [
     "/files/plonkwave/1.2.0/../../plonkflash.sqlite3", "/files/plonkwave/1.2.0/%2e%2e%2fplonkflash.sqlite3",
-    "/files/plonkwave/1.2.0/other.bin", "/files/plonkwave/9.9.9/factory.bin", "/files/.hidden/1.2.0/factory.bin",
+    "/files/plonkwave/1.2.0/other.bin", "/files/plonkwave/9.9.9/PlonkWave-factory-9.9.9.bin",
+    "/files/.hidden/1.2.0/factory.bin", "/files/plonkwave/1.2.0/firmware.bin",
     "/files/plonkwave/v1.2.0/factory.bin", "/files/plonkwave/1.2.0.1/factory.bin",
     "/p/nothing-here", "/p/nothing-here/webflash.json", "/ota/v1/plonkwave/nightly/manifest.json",
 ])
@@ -233,7 +283,7 @@ def test_a_private_project_is_not_served_yet(env):
     client = TestClient(create_app(env["settings"]))
     assert publish(client, release(env["key"], project="secret")).status_code == 201
     assert "Secret" not in client.get("/").text
-    for path in ("/p/secret", "/p/secret/webflash.json", "/files/secret/1.2.0/factory.bin",
+    for path in ("/p/secret", "/p/secret/webflash.json", "/files/secret/1.2.0/Secret-factory-1.2.0.bin",
                  "/ota/v1/secret/stable/manifest.json"):
         assert client.get(path).status_code == 404, path
 
@@ -274,3 +324,20 @@ def test_the_admin_tool_refuses_bad_or_duplicate_projects(env, capsys):
         admin.main(["project", "add", "--id", "other", "--name", "X", "--chip", "esp32s3", "--board", "b"])
     admin.main(["project", "list"])
     assert "plonkwave" in capsys.readouterr().out
+
+
+def test_the_fonts_are_served_from_here_with_their_licences(client):
+    folder = ROOT / "server" / "app" / "static" / "fonts"
+    for name in ("Silkscreen-Regular.ttf", "Silkscreen-Bold.ttf", "IBMPlexMono-Regular.ttf",
+                 "IBMPlexMono-Medium.ttf", "IBMPlexMono-SemiBold.ttf", "IBMPlexMono-Bold.ttf",
+                 "OFL-Silkscreen.txt", "OFL-IBMPlexMono.txt", "Baveuse3D.ttf", "README.md"):
+        assert (folder / name).is_file(), name
+    assert client.get("/static/fonts/Silkscreen-Bold.ttf").status_code == 200
+
+
+def test_the_stylesheet_loads_nothing_from_another_site(client):
+    css = client.get("/static/site.css").text
+    import re
+    urls = re.findall(r"url\(([^)]*)\)", css)
+    assert urls and all(u.strip("\"'").startswith("/static/") for u in urls), urls
+    assert "@import" not in css
