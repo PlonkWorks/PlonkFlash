@@ -101,7 +101,8 @@ def test_a_signed_release_appears_everywhere(client, env):
     page = client.get("/p/plonkwave")
     assert page.status_code == 200
     assert "Flash PlonkWave 1.2.0" in page.text and "Station logos." in page.text
-    assert f"/static/vendor/{ESP_WEB_TOOLS}/install-button.js" in page.text
+    js = f"vendor/{ESP_WEB_TOOLS}/install-button.js"
+    assert f'src="/static/{js}?v={static_hash(js)}"' in page.text
 
     wf = client.get("/p/plonkwave/webflash.json").json()
     assert wf["name"] == "PlonkWave" and wf["version"] == "1.2.0"
@@ -341,3 +342,27 @@ def test_the_stylesheet_loads_nothing_from_another_site(client):
     urls = re.findall(r"url\(([^)]*)\)", css)
     assert urls and all(u.strip("\"'").startswith("/static/") for u in urls), urls
     assert "@import" not in css
+
+
+def static_hash(path):
+    """What static_url puts after ?v=: the first 12 hex digits of the file's sha256."""
+    return hashlib.sha256((ROOT / "server" / "app" / "static" / path).read_bytes()).hexdigest()[:12]
+
+
+def test_pages_link_the_stylesheet_by_its_hash(client):
+    # A restyle changes site.css under the same name. With the hash in the URL, a browser that
+    # cached the old one can't pair it with the new pages (2026-11-29: the site looked broken
+    # until Ctrl+F5).
+    link = f'href="/static/site.css?v={static_hash("site.css")}"'
+    for path in ("/", "/p/plonkwave"):
+        assert link in client.get(path).text, path
+
+
+def test_static_files_are_always_revalidated(client):
+    # Also covers what a page can't put a hash on, such as the fonts site.css loads.
+    for path in ("/static/site.css", f"/static/site.css?v={static_hash('site.css')}",
+                 "/static/fonts/Silkscreen-Bold.ttf", f"/static/vendor/{ESP_WEB_TOOLS}/install-button.js"):
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+        assert "script-src 'self';" in r.headers["content-security-policy"], path
+    # (Release files keep their own, immutable, caching: see test_a_signed_release_appears_everywhere.)

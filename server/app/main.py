@@ -12,6 +12,7 @@ ota.plonklab.com.
 
 Private projects (accounts, grants) arrive in step 4c. Until then they're simply not served.
 """
+import hashlib
 import hmac
 from pathlib import Path
 
@@ -42,6 +43,16 @@ SECURITY_HEADERS = {
 }
 IMMUTABLE = "public, max-age=31536000, immutable"    # a published version never changes
 
+# Static files (the stylesheet, fonts, the flasher) change with a deploy but keep their names.
+# Without these two rules a browser shows the new pages with its cached OLD stylesheet, and the
+# site looks broken until Ctrl+F5 (that happened on 2026-11-29, after the plonklab.com restyle):
+#   - pages link to them as /static/<file>?v=<hash of the file>, so a changed file is a new URL,
+#     and whatever a browser cached under the old one is never used (static_url below)
+#   - every /static/ response says "no-cache": a browser may keep a copy but must ask first,
+#     which costs a 304 when nothing changed. That covers what a page can't put a hash on, such
+#     as the fonts that site.css loads.
+STATIC_CACHE = "no-cache"
+
 
 def create_app(settings: config.Settings | None = None) -> FastAPI:
     settings = settings or config.from_env()
@@ -50,10 +61,24 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     templates = Jinja2Templates(directory=HERE / "templates")
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
+    static_hashes: dict[str, str] = {}
+
+    def static_url(path: str) -> str:
+        """The URL a page uses for a static file: /static/<path>?v=<first 12 hex digits of its
+        sha256>. The files are part of the image and don't change while it runs, so each one is
+        hashed once."""
+        if path not in static_hashes:
+            static_hashes[path] = hashlib.sha256((HERE / "static" / path).read_bytes()).hexdigest()[:12]
+        return f"/static/{path}?v={static_hashes[path]}"
+
+    templates.env.globals["static_url"] = static_url
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = STATIC_CACHE
         return response
 
     def conn():
