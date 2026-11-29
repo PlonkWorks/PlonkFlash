@@ -15,7 +15,7 @@ it. The design (central signing) is in `docs/PLAN.md`, Update 1. The keys are in
     -> artifact "release"
     and opens "🔏 Sign <Repo> x.y.z"  ──────▶  3. Aaron runs the command from the issue:
                                                   gh workflow run sign.yml -R PlonkWorks/PlonkFlash \
-                                                     -f repo=<Repo> -f run_id=<id>
+                                                     --ref main -f repo=<Repo> -f run_id=<id>
                                                4. check   (env "check")   provenance via GitHub's API,
                                                                           manifest, summary table
                                                5. sign    (env "release") waits for Aaron's APPROVAL,
@@ -41,6 +41,11 @@ The chip and board in the manifest come from `ci/projects.json`, never from the 
 both images' sizes and sha256s. Approving signs exactly those two files.
 
 ## One-time setup (done once per installation, by Aaron)
+
+**`sign.yml` has to be on `main`.** GitHub runs a manually started workflow from the branch you
+name with `--ref`. Every environment here only allows `main`, so this repo's `develop` must be
+merged to `main` before the first signing, and again whenever `sign.yml`, `tools/` or `keys/`
+change.
 
 PlonkFlash's three environments, all limited to the `main` branch:
 

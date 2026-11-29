@@ -3,7 +3,10 @@ name: sign
 # Central signing (docs/PLAN.md, Update 1). Started BY HAND by Aaron after a firmware release
 # build; the "🔏 Sign" issue that build opens has the exact line:
 #
-#     gh workflow run sign.yml -R PlonkWorks/PlonkFlash -f repo=PlonkWave -f run_id=<id>
+#     gh workflow run sign.yml -R PlonkWorks/PlonkFlash --ref main -f repo=PlonkWave -f run_id=<id>
+#
+# --ref main matters: the default branch is develop, and every environment below only allows
+# main, so a run on any other ref stops at the first job. This file must be on main to sign.
 #
 #   check    environment "check" (main only): FIRMWARE_READ_TOKEN, read-only. Asks GitHub's API
 #            where the build came from, downloads it, writes the manifest, and shows the approver
