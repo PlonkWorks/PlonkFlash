@@ -2,21 +2,54 @@
 
 *Plan, 2026-11-28. Author: Kate, for Aaron. Status: **approved 2026-11-28**. Phase 1 (grendle) done the same day.*
 
-> ### Update, 2026-11-28: the move to GitHub
+> ## Update, 2026-11-28: GitHub, and central signing in PlonkFlash
 >
-> After this plan was approved, Aaron moved the release side to **GitHub** (PlonkWorks org, Team plan):
-> PlonkWave on 2026-11-28, and this repo was created there. **Everywhere below that says Forgejo for
-> CI or secrets, read GitHub**, with these concrete changes, to be confirmed in Phase 2:
+> Two decisions made after this plan was approved. **Where the sections below disagree, this
+> update wins.** It replaces the per-repo signing in sections 1 (Signing row), 2, 3 (last two
+> rows), 4 and 6, and the signing parts of Phases 2 and 5.
 >
-> | Below it says | On GitHub it becomes |
+> **1. Everything is on GitHub** (PlonkWorks org, Team plan). CI is GitHub Actions; "Aaron
+> merges" is enforced by a ruleset on `main` and `develop`, and Kate works as `kate-plonkbot`,
+> which can't merge. The old fork no longer needs renaming (different host and folder). Every
+> repo is treated as if it could go public.
+>
+> **2. Releases are signed in one place: this repo.** Firmware repos build; PlonkFlash signs.
+>
+> ```
+>  PlonkWave (firmware, private)          PlonkFlash (public)                              grendle
+>  ┌────────────────────────────┐  you    ┌───────────────────────────────────────────┐
+>  │ merge develop → main        │  run:   │ check   (no secrets)                       │
+>  │ release.yml: build only     │  gh     │   built on main? by release.yml? at the    │
+>  │   → firmware.bin, factory.bin│ workflow│   current main commit? → manifest + hashes │
+>  │ files issue "🔏 Sign …"     ├──run──▶ │ sign    environment "release", main only:  │
+>  │   with the exact command    │  sign   │   ⏸ waits for Aaron's approval, then signs │
+>  └────────────────────────────┘         │ publish environment "publish", main only   ├─▶ upload
+>                                         └───────────────────────────────────────────┘
+> ```
+>
+> | Piece | How |
 > |---|---|
-> | CI runs on Forgejo (Hermod's runner) | **GitHub Actions**, hosted runners. The three-job split (build → sign → publish) stays exactly as designed. |
-> | The signing key is a Forgejo **repo** secret | A secret in a GitHub **environment** (`release`) on each releasing repo, limited to the **`main`** branch. That closes the "any branch push can read the key" gap in section 3. |
-> | (implied) Aaron approves each release | **Not available.** On the Team plan, required reviewers for environments only exist on *public* repos. Release approval stays as it is: Aaron merging `develop` → `main`. |
-> | Rename the old repo to `PlonkFlash-legacy` first (Phase 2) | **Not needed.** The old fork is on Forgejo (`~/Projects/Utility/PlonkFlash`) and this one is on GitHub (`~/Projects/PlonkWorks/PlonkFlash`), so they no longer clash. |
-> | "Aaron merges" by convention | Enforced: a ruleset on `main` and `develop`, and Kate works as `kate-plonkbot`, which can't merge |
+> | **The private key** | One copy, a secret in PlonkFlash's **`release`** environment: `main` only, **Aaron as required reviewer** (PlonkFlash is public, so reviewers are available), admin bypass off. Offline backup in Aaron's password manager, as before. |
+> | **Starting a signing** | **Aaron, by hand**: `gh workflow run sign.yml -R PlonkWorks/PlonkFlash -f repo=PlonkWave -f run_id=<id>`. No trigger token exists anywhere. |
+> | **The reminder** | The firmware repo's release workflow opens an issue "🔏 Sign PlonkWave x.y.z" with that exact command, so GitHub notifies Aaron. Kate also reminds him after every release merge, and closes the issue once the release is live. |
+> | **Provenance check** (before anyone is asked to approve) | Through GitHub's API, the `check` job refuses anything that isn't: an allowed repo, branch `main`, a `push` event, the workflow `.github/workflows/release.yml`, and a successful run at the commit that is `main` *now*. It then shows project, version, commit and sha256s in the run summary. Those are what Aaron approves, and the `sign` job checks the hashes again. |
+> | **Reading the build** | `FIRMWARE_READ_TOKEN` in PlonkFlash: fine-grained, **Actions: read** on the releasing repos only. Leaked, it exposes firmware images, which are public over OTA anyway. |
+> | **The sign job** | Shell + `openssl` only: no third-party code, **no cache** (a `main` run can restore caches made on `develop`, where third-party code runs), actions pinned to commit SHAs. It verifies its own signature against the **committed** public key. |
+> | **Publishing** | The publish token sits in a **`publish`** environment (`main` only, no reviewer). grendle checks the signature before storing anything. |
+> | **Aaron's account** | It's the root of trust (admin + reviewer). Use 2FA with a hardware key. |
 >
-> **The trust model is unchanged:** the private key never reaches grendle, and devices only install firmware the key signed.
+> **What this buys:**
+> - one copy of the key instead of one per project;
+> - firmware repos hold no key, so a bad dependency or PR there can at most *ask* for a signature;
+> - the build runs in a different repo from the signer;
+> - Aaron approves every signing;
+> - workflows on branches can never reach the key.
+>
+> **Unchanged:** grendle never holds the key, devices check every signature and refuse older
+> versions, and the manifest format is the same.
+>
+> **Accepted, and parked:** one key still covers every project. Per-project keys would contain a
+> signer compromise, but there would be more keys to manage, so that's a later decision.
 
 
 ---
