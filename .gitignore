@@ -12,5 +12,7 @@ __pycache__/
 # Secrets never go in the repo (grendle keeps them in secret.env, root-only)
 .env
 secret.env
+# Private keys: any .pem except public halves (*.pub.pem), and .key files
 *.pem
+!*.pub.pem
 *.key

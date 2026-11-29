@@ -1,0 +1,48 @@
+name: ci
+
+# The pre-merge gate, on pull requests only (house pattern: a merge re-pushes code the PR
+# already tested). No secrets, read-only token: this workflow only tests.
+#
+# Two Pythons: 3.12 is what the runner's own python3 is, so it's what the release "sign" job
+# will run plonk-release with; 3.14 is what Odin has.
+#
+# Actions are pinned to full commit SHAs (a tag can be moved, a commit can't); the comment
+# after each says which release it is. This repo is public: never add pull_request_target.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the test dependencies (pinned)
+        run: pip install --quiet -r requirements-dev.txt
+
+      - name: Which openssl the tool will call
+        run: openssl version
+
+      - name: Tests (the release tool and the test vectors)
+        run: python -m pytest -q
