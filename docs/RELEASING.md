@@ -36,8 +36,9 @@ workflows, hence `GH_TOKEN=$(gh auth token -u plonklab)`.
 - a run that isn't that repo's `release.yml`;
 - a run that wasn't a push to `main`;
 - a run that didn't succeed;
-- a run that **isn't the newest release build of `main`**: merges that didn't bump `VERSION`
-  built nothing and don't count, but a newer release build makes an older one unsignable, so
+- a run that **isn't the newest release build of `main`**: runs that built nothing (the
+  version was already published) don't count, but a newer release build makes an older one
+  unsignable, so
   an old release can't be replayed (and the server refuses any version that isn't newer);
 - a missing or expired artifact;
 - a `build-info.json` that disagrees with GitHub's own record;
@@ -111,6 +112,11 @@ answers **401** (a token is configured, and you didn't send it). **503** means t
 That's the onboarding skill (step 4e). In short:
 - the repo gets a `release.yml` like PlonkWave's, whose artifact holds
   `<Name>-factory-<version>.bin`, `<Name>-Launcher-<version>.bin` and `build-info.json`;
+- and PlonkWave's `tools/release_gate.sh`: build whenever `VERSION` **isn't published yet**
+  (manifest URL answers 404), never once it is (200), and fail on anything else. Every merge to
+  `main` then rebuilds an unpublished version, so a fix that lands after the release merge
+  still makes it into what's signed. (The older rule, "build when `VERSION` changed in this
+  push", stranded PlonkWave 1.0.2 on 2026-11-29.);
 - it gets an entry in `ci/projects.json` (with its `name`, the project id with capitals) and a
   `choice` option in `sign.yml`;
 - the project is registered on the server (`plonkflash-admin project add`);
