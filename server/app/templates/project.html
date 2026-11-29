@@ -50,8 +50,9 @@
               <td>{{ r.version }}{% if stable and r.version == stable.version %} <span class="chip good">current</span>{% endif %}</td>
               <td class="dim">{{ r.released[:10] }}</td>
               <td>
-                <a href="/files/{{ project.id }}/{{ r.version }}/factory.bin" download>factory.bin</a> ·
-                <a href="/files/{{ project.id }}/{{ r.version }}/firmware.bin" download>firmware.bin</a> ·
+                {% set names = images[r.version] %}
+                <a href="/files/{{ project.id }}/{{ r.version }}/{{ names.factory }}" download title="{{ names.factory }}: the complete install, at 0x0">factory</a> ·
+                <a href="/files/{{ project.id }}/{{ r.version }}/{{ names.ota }}" download title="{{ names.ota }}: the app alone, for bmorcelli's Launcher">Launcher</a> ·
                 <a href="/files/{{ project.id }}/{{ r.version }}/manifest.json">manifest</a>
               </td>
               <td><code title="{{ r.key_fingerprint }}">{{ r.key_fingerprint[7:15] }}…</code></td>
