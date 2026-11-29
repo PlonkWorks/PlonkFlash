@@ -50,8 +50,11 @@ key's DER-encoded public key, so they can be compared on any machine.
 
 | Key | Fingerprint | Made |
 |---|---|---|
-| `release-current` | *(not made yet)* | |
-| `release-next` | *(not made yet)* | |
+| `release-current` | `SHA256:31c4fa3c87a050967b52b039cfd0886f700585ad8c8d6f1a38051709ac78feb5` | 2026-11-29, by Aaron on Odin |
+| `release-next` | `SHA256:ac3aa490065a347233267b6a00242964feb6e2f599de1750fe8101c072695947` | 2026-11-29, by Aaron on Odin |
+
+Compare these with what `keygen` printed when the keys were made. If a `.pub.pem` here ever
+prints a different fingerprint, it's been swapped: stop and find out why.
 
 ## Rotating (if the current key leaks, or on purpose)
 
