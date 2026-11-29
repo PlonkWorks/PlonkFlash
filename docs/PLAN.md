@@ -30,7 +30,7 @@
 > | Piece | How |
 > |---|---|
 > | **The private key** | One copy, a secret in PlonkFlash's **`release`** environment: `main` only, **Aaron as required reviewer** (PlonkFlash is public, so reviewers are available), admin bypass off. Offline backup in Aaron's password manager, as before. |
-> | **Starting a signing** | **Aaron, by hand**: `gh workflow run sign.yml -R PlonkWorks/PlonkFlash --ref main -f repo=PlonkWave -f run_id=<id>`. No trigger token exists anywhere. |
+> | **Starting a signing** | **Aaron, by hand**: `GH_TOKEN=$(gh auth token -u plonklab) gh workflow run sign.yml -R PlonkWorks/PlonkFlash --ref main -f repo=PlonkWave -f run_id=<id>`. No trigger token exists anywhere. |
 > | **The reminder** | The firmware repo's release workflow opens an issue "🔏 Sign PlonkWave x.y.z" with that exact command, so GitHub notifies Aaron. Kate also reminds him after every release merge, and closes the issue once the release is live. |
 > | **Provenance check** (before anyone is asked to approve) | Through GitHub's API, the `check` job refuses anything that isn't: an allowed repo, branch `main`, a `push` event, the workflow `.github/workflows/release.yml`, and a successful run at the commit that is `main` *now*. It then shows project, version, commit and sha256s in the run summary. Those are what Aaron approves, and the `sign` job checks the hashes again. |
 > | **Reading the build** | `FIRMWARE_READ_TOKEN` in PlonkFlash: fine-grained, **Actions: read** on the releasing repos only. Leaked, it exposes firmware images, which are public over OTA anyway. |

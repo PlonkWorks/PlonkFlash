@@ -14,6 +14,7 @@ it. The design (central signing) is in `docs/PLAN.md`, Update 1. The keys are in
     firmware.bin, factory.bin, build-info.json
     -> artifact "release"
     and opens "🔏 Sign <Repo> x.y.z"  ──────▶  3. Aaron runs the command from the issue:
+                                                  GH_TOKEN=$(gh auth token -u plonklab) \
                                                   gh workflow run sign.yml -R PlonkWorks/PlonkFlash \
                                                      --ref main -f repo=<Repo> -f run_id=<id>
                                                4. check   (env "check")   provenance via GitHub's API,
@@ -26,12 +27,16 @@ it. The design (central signing) is in `docs/PLAN.md`, Update 1. The keys are in
  9. Kate closes the Sign issue
 ```
 
+**As Aaron, not the bot:** on Odin `gh` runs as kate-plonkbot by default, and the bot can't start
+workflows, hence `GH_TOKEN=$(gh auth token -u plonklab)`.
+
 **What the check job refuses** (`tools/release_check.py`), before anyone is asked to approve:
 - a repo that isn't in `ci/projects.json`;
 - a run that isn't that repo's `release.yml`;
 - a run that wasn't a push to `main`;
 - a run that didn't succeed;
-- a run that **isn't of the commit that is `main` right now** (so an old build can't be replayed);
+- a run that **isn't the newest `release.yml` run on `main`** (every push to `main` runs it, so
+  that's `main` as it is now, and an old build can't be replayed);
 - a missing or expired artifact;
 - a `build-info.json` that disagrees with GitHub's own record.
 
