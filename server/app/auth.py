@@ -23,6 +23,7 @@ import re
 import secrets
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -157,12 +158,29 @@ def csrf_ok(session: Session | None, sent: str | None) -> bool:
     return session is not None and bool(sent) and hmac.compare_digest(session.csrf_token, sent)
 
 
+# What a "next" address may contain: a path on this site, and the characters a URL path or
+# query uses. Nothing else, so no tab, newline, space, control character or backslash: browsers
+# DELETE tabs and newlines from a URL, so "/<tab>/evil.example" would become "//evil.example",
+# another site; and many read "\\" as "/". The first character after the "/" may not be another
+# "/" or "\\" (that would also be another site).
+_NEXT_RE = re.compile(r"/(?![/\\])[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*")
+
+
 def safe_next(path: str | None, fallback: str = "/") -> str:
-    """Where to go after logging in. Only a path on THIS site: "/p/x" yes; "//evil.example",
-    "https://evil.example" and "/\\evil.example" no (browsers read those as other sites)."""
-    if path and path.startswith("/") and not path.startswith("//") and "\\" not in path:
-        return path
-    return fallback
+    """Where to go after logging in: only ever a path on THIS site, otherwise `fallback`.
+
+        "/p/secret?a=1"                                      yes
+        "//evil.example", "https://evil.example",
+        "/\\evil.example", "/<tab>/evil.example"              no: each one is another site
+
+    Two independent checks: the allowlist above, then the standard library must agree there's
+    no scheme and no host in it (the check CodeQL's open-redirect rule looks for)."""
+    if not path or not _NEXT_RE.fullmatch(path):
+        return fallback
+    parts = urllib.parse.urlsplit(path)
+    if parts.scheme or parts.netloc:
+        return fallback
+    return path
 
 
 # --- guessing: throttle + the log fail2ban reads ------------------------------------------------------

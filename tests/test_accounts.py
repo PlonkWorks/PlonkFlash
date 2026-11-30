@@ -187,12 +187,28 @@ def test_the_session_cookie_is_locked_down(site):
     assert "domain" not in cookie.lower()
 
 
-def test_where_to_go_after_login_stays_on_this_site(site):
+# Each of these is another site to a browser. Tabs and newlines are deleted from URLs by
+# browsers, so "/<tab>/evil.example" is "//evil.example" (CodeQL py/url-redirection, PR #20).
+OTHER_SITES = ["//evil.example/", "https://evil.example/", "/\\evil.example", "\\\\evil.example",
+               "/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example", "/ /evil.example",
+               "/\x00/evil.example", "javascript:alert(1)", "http:evil.example", "evil.example", ""]
+
+
+@pytest.mark.parametrize("evil", OTHER_SITES)
+def test_where_to_go_after_login_is_never_another_site(evil):
+    assert auth.safe_next(evil) == "/"
+
+
+@pytest.mark.parametrize("path", ["/", "/p/secret", "/p/secret?a=1&b=2", "/account", "/files/x/1.2.0/X-factory-1.2.0.bin"])
+def test_where_to_go_after_login_keeps_real_paths(path):
+    assert auth.safe_next(path) == path
+
+
+def test_after_login_the_browser_stays_on_this_site(site):
     join(site, "merry")
-    for evil in ("//evil.example/", "https://evil.example/", "/\\evil.example"):
+    for evil in OTHER_SITES:
         r = log_in(browser(site), "merry", next=evil)
-        assert r.url.host == "testserver" and r.url.path == "/", evil
-    assert auth.safe_next("/p/secret") == "/p/secret"
+        assert r.url.host == "testserver" and r.url.path == "/", repr(evil)
 
 
 def test_a_switched_off_account_cant_log_in_and_is_logged_out(site):
