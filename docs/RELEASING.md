@@ -181,3 +181,6 @@ That's the onboarding skill (step 4e). In short:
   `choice` option in `sign.yml`;
 - the project is registered on the server (`plonkflash-admin project add`);
 - `FIRMWARE_READ_TOKEN` gets access to that repo.
+- `tests/test_projects_json.py` checks that projects.json, `sign.yml` and `keys/` agree: run it.
+  It fails if a repo is missing from `sign.yml`'s choices, if an app-signing project's key isn't
+  named statically in `sign.yml`, or if its public key isn't committed and recorded.

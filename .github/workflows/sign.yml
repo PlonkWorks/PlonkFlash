@@ -37,7 +37,7 @@ on:
         description: "Firmware repo"
         required: true
         type: choice
-        options: [PlonkWave]
+        options: [PlonkWave, PlonkAdventure-client]
       run_id:
         description: "The release run id (it's in the Sign issue)"
         required: true
