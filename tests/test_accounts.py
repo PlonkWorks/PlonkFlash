@@ -403,7 +403,7 @@ def test_a_version_1_database_upgrades_and_keeps_its_releases(tmp_path):
     old.close()
 
     with db.session(path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 2
+        assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION      # every migration ran
         assert c.execute("SELECT name FROM projects").fetchone()[0] == "PlonkWave"
         assert c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
 

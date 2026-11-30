@@ -20,6 +20,10 @@ plonkflash-admin: the few things done by hand, on grendle, through `docker exec`
     $A user off --name merry | $A user on --name merry
     $A grant add --user merry --project plonkadventure | $A grant remove ...
 
+    Status tokens (a PRIVATE project's release gate asks "is version X published?" with one)
+    $A token add --project plonkadventure --note "PlonkAdventure-client secret"   prints it ONCE
+    $A token list | $A token revoke --id 2
+
 Projects are added here, never by publishing: a release can only land on a project that
 already exists, with the chip and board it was registered with. Links are printed, never sent:
 the site sends no email (PLAN.md section 8). Everything here goes to the audit log as "admin".
@@ -29,7 +33,7 @@ import sys
 
 from plonkmanifest import BOARD_RE, CHIP_RE, PROJECT_RE
 
-from app import accounts, config, db
+from app import accounts, config, db, status_tokens
 
 WHO = "admin"       # the audit log's "who" for everything done with this tool
 
@@ -131,6 +135,30 @@ def grant_change(args, settings):
     print(f"{args.user.lower()}: {'+' if args.action == 'add' else '-'} {args.project}")
 
 
+def token_add(args, settings):
+    with db.session(settings.database) as c:
+        token_id, token = status_tokens.create(c, args.project, WHO, args.note)
+    print(f"Status token #{token_id} for {args.project}. It's shown this ONCE: copy it now.\n\n    {token}\n\n"
+          f"Put it in the firmware repo as the Actions secret PLONKFLASH_STATUS_TOKEN.\n"
+          f"It can only ask whether a version of {args.project} is published.")
+
+
+def token_list(_args, settings):
+    with db.session(settings.database) as c:
+        rows = status_tokens.listing(c)
+    if not rows:
+        print("no status tokens")
+    for r in rows:
+        state = f"REVOKED {r['revoked_at']}" if r["revoked_at"] else "live"
+        print(f"#{r['id']:<4} {r['project_id']:<20} {state:<28} by {r['created_by']}, {r['created']}  {r['note']}")
+
+
+def token_revoke(args, settings):
+    with db.session(settings.database) as c:
+        status_tokens.revoke(c, args.id, WHO)
+    print(f"status token #{args.id} revoked")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="plonkflash-admin")
     sub = p.add_subparsers(dest="what", required=True)
@@ -176,12 +204,22 @@ def main(argv=None):
         cmd.add_argument("--project", required=True)
         cmd.set_defaults(run=grant_change)
 
+    tok = sub.add_parser("token", help="status tokens for private release gates").add_subparsers(dest="action", required=True)
+    tadd = tok.add_parser("add", help="a new status token for one project (printed once)")
+    tadd.add_argument("--project", required=True)
+    tadd.add_argument("--note", default="", help="where it will live, e.g. 'PlonkAdventure-client secret'")
+    tadd.set_defaults(run=token_add)
+    tok.add_parser("list").set_defaults(run=token_list)
+    trev = tok.add_parser("revoke")
+    trev.add_argument("--id", type=int, required=True)
+    trev.set_defaults(run=token_revoke)
+
     args = p.parse_args(argv)
     if args.run is invite_new and not args.name:
         p.error("invite needs --name (or: invite list, invite revoke --id N)")
     try:
         args.run(args, config.from_env())
-    except accounts.Refused as e:
+    except (accounts.Refused, status_tokens.Refused) as e:
         sys.exit(f"refused: {e}")
 
 

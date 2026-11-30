@@ -8,6 +8,8 @@ ota.plonklab.com.
     GET  /files/<project>/<version>/<file>      the release files (immutable)
     GET  /ota/v1/<project>/<channel>/manifest.json (+ .sig)   what devices check
     POST /api/v1/publish                        CI's publish job (token + signed release)
+    GET  /api/v1/status/<project>/<version>     is it published? for a private project's release
+                                                gate, with that project's status token
     GET  /healthz                               for Hermod's monitoring
     /login, /logout, /invite/<token>, /account  accounts: see account_pages.py
     /admin                                      invites, people, grants, visibility: admin_pages.py
@@ -29,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 from plonkmanifest import VERSION_RE
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import access, account_pages, admin_pages, auth, config, db, store
+from app import access, account_pages, admin_pages, auth, config, db, status_tokens, store
 from app.publish import PublishError, Upload, publish
 from app.signing import load_trusted_keys
 
@@ -279,6 +281,20 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             except PublishError as e:
                 raise HTTPException(e.status, e.reason)
         return JSONResponse(result, status_code=201 if result["new"] else 200)
+
+    @app.get("/api/v1/status/{project_id}/{version}")
+    def release_status(request: Request, project_id: str, version: str):
+        """A private project's release gate asks: is this version published? (status_tokens.py)"""
+        sent = request.headers.get("authorization", "")
+        token = sent[len("Bearer "):] if sent.startswith("Bearer ") else None
+        with conn() as c:
+            allowed = status_tokens.project_of(c, token)
+            # The same 401 for no token, a wrong one, and one for another (or no such) project.
+            if allowed is None or allowed != project_id:
+                raise HTTPException(401, "a status token for this project is needed")
+            published = VERSION_RE.fullmatch(version) is not None and db.get_release(c, project_id, version) is not None
+        return JSONResponse({"project": project_id, "version": version, "published": published},
+                            status_code=200 if published else 404, headers={"Cache-Control": "no-store"})
 
     @app.api_route("/healthz", methods=["GET", "HEAD"])
     def healthz():
