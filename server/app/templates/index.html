@@ -26,7 +26,7 @@
           <span>
             <span class="mname">{{ p.name }}</span>
             {% if p.description %}<span class="mdesc">{{ p.description }}</span>{% endif %}
-            <span class="mdesc">{{ p.board }} · {{ p.chip }}</span>
+            <span class="mdesc">{{ p.board }} · {{ p.chip }}{% if p.visibility == "private" %} · <span class="chip private">private</span>{% endif %}</span>
           </span>
           <span class="mcount">{% if p.stable_version %}v{{ p.stable_version }} ▸{% else %}no release yet{% endif %}</span>
         </a>

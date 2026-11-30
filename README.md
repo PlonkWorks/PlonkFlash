@@ -14,7 +14,9 @@ running at `flash.plonk.lab` until it's retired.
 |---|---|
 | `server/` | **The web app** (FastAPI + SQLite): project pages with the Flash button, release files, the publish API, `/healthz` |
 | `server/app/publish.py` | What a release must pass before it's stored: token, signature, format, project + chip + board, images, newer version |
-| `server/app/admin.py` | `plonkflash-admin`: registering projects by hand |
+| `server/app/admin.py` | `plonkflash-admin`: registering projects, invites, grants, reset links |
+| `server/app/access.py` | **Who sees which project** (public, or private + granted): the one place it's decided |
+| `server/app/auth.py`, `accounts.py`, `account_pages.py` | Accounts: passwords, sessions, TOTP, CSRF, invites. How to use them: [`docs/ACCOUNTS.md`](docs/ACCOUNTS.md) |
 | `server/app/static/vendor/` | esp-web-tools, served from here instead of a CDN (with its licences) |
 | `plonkmanifest/` | The manifest's rules, shared by the server and `tools/plonk-release` so they can't disagree |
 | `tools/plonk-release` | Makes, signs and checks manifests. Standard library + `openssl` only, so it's safe in the signing job. |

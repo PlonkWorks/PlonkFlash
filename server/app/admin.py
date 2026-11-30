@@ -1,19 +1,37 @@
 """
 plonkflash-admin: the few things done by hand, on grendle, through `docker exec`.
 
-    docker exec plonkflash python -m app.admin project add --id plonkwave --name PlonkWave \
-        --chip ESP32-S3 --board m5stack-cores3 --description "Internet radio for the M5Stack CoreS3"
-    docker exec plonkflash python -m app.admin project list
+    A = docker exec plonkflash python -m app.admin
+
+    Projects
+    $A project add --id plonkwave --name PlonkWave --chip ESP32-S3 --board m5stack-cores3 \
+                   --description "Internet radio for the M5Stack CoreS3" [--private]
+    $A project list
+    $A project visibility --id plonkadventure private          (or public)
+
+    People
+    $A invite --name aaron --admin                 the FIRST admin: prints a link; open it, set a
+                                                   password, then turn on TOTP on /account
+    $A invite --name merry --grant plonkadventure  a friend, who sees that private project
+    $A invite list | $A invite revoke --id 3
+    $A user list
+    $A user reset --name merry                     lost password or phone: switches both off NOW
+                                                   and prints a link to set a new password
+    $A user off --name merry | $A user on --name merry
+    $A grant add --user merry --project plonkadventure | $A grant remove ...
 
 Projects are added here, never by publishing: a release can only land on a project that
-already exists, with the chip and board it was registered with.
+already exists, with the chip and board it was registered with. Links are printed, never sent:
+the site sends no email (PLAN.md section 8). Everything here goes to the audit log as "admin".
 """
 import argparse
 import sys
 
 from plonkmanifest import BOARD_RE, CHIP_RE, PROJECT_RE
 
-from app import config, db
+from app import accounts, config, db
+
+WHO = "admin"       # the audit log's "who" for everything done with this tool
 
 
 def project_add(args, settings):
@@ -46,6 +64,73 @@ def project_list(_args, settings):
               f"stable: {r['stable'] or '-'}")
 
 
+def project_visibility(args, settings):
+    with db.session(settings.database) as c:
+        accounts.set_visibility(c, args.id, args.visibility, WHO)
+    print(f"{args.id} is now {args.visibility}")
+
+
+def print_link(what, link):
+    print(f"{what}\n\n    {link.url}\n\nIt works once, until {link.expires} (UTC). Send it to them yourself.")
+
+
+def invite_new(args, settings):
+    with db.session(settings.database) as c:
+        link = accounts.create_invite(settings, c, args.name, WHO, is_admin=args.admin, projects=args.grant)
+    extras = (" as admin" if args.admin else "") + (f", with {', '.join(args.grant)}" if args.grant else "")
+    print_link(f"Invite #{link.invite_id} for {args.name.lower()}{extras}:", link)
+    if args.admin:
+        print("After setting the password: /account → Turn on TOTP. Admin powers need it.")
+
+
+def invite_list(_args, settings):
+    with db.session(settings.database) as c:
+        rows = accounts.open_invites(c)
+    if not rows:
+        print("no open invites")
+    for r in rows:
+        print(f"#{r['id']:<4} {r['kind']:<6} {r['name']:<20} {'admin' if r['is_admin'] else '':<6} "
+              f"by {r['created_by']}, expires {r['expires']}")
+
+
+def invite_revoke(args, settings):
+    with db.session(settings.database) as c:
+        accounts.revoke_invite(c, args.id, WHO)
+    print(f"invite #{args.id} revoked")
+
+
+def user_list(_args, settings):
+    with db.session(settings.database) as c:
+        users = accounts.users_overview(c)
+    if not users:
+        print("no accounts yet")
+    for u in users:
+        flags = [f for f, on in (("admin", u["is_admin"]), ("TOTP", u["has_totp"]), ("OFF", u["disabled"]),
+                                 ("reset-pending", not u["has_password"])) if on]
+        print(f"{u['name']:<20} {' '.join(flags):<28} projects: {', '.join(u['projects']) or '-'}")
+
+
+def user_reset(args, settings):
+    with db.session(settings.database) as c:
+        link = accounts.create_reset_link(settings, c, args.name, WHO)
+    print_link(f"{args.name.lower()}'s password and TOTP are off, and they're logged out everywhere. Reset link:", link)
+
+
+def user_on_off(args, settings):
+    with db.session(settings.database) as c:
+        accounts.set_disabled(c, args.name, args.action == "off", WHO)
+    print(f"{args.name.lower()} is switched {args.action}")
+
+
+def grant_change(args, settings):
+    with db.session(settings.database) as c:
+        if args.action == "add":
+            accounts.grant(c, args.user, args.project, WHO)
+        else:
+            accounts.ungrant(c, args.user, args.project, WHO)
+    print(f"{args.user.lower()}: {'+' if args.action == 'add' else '-'} {args.project}")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="plonkflash-admin")
     sub = p.add_subparsers(dest="what", required=True)
@@ -56,11 +141,48 @@ def main(argv=None):
     add.add_argument("--chip", required=True)
     add.add_argument("--board", required=True)
     add.add_argument("--description", default="")
-    add.add_argument("--private", action="store_true", help="hidden until accounts arrive (4c)")
+    add.add_argument("--private", action="store_true", help="only for accounts it's granted to")
     add.set_defaults(run=project_add)
     proj.add_parser("list").set_defaults(run=project_list)
+    vis = proj.add_parser("visibility", help="make a project public or private")
+    vis.add_argument("--id", required=True)
+    vis.add_argument("visibility", choices=("public", "private"))
+    vis.set_defaults(run=project_visibility)
+
+    inv = sub.add_parser("invite", help="invite links: new accounts")
+    inv.add_argument("--name", help="the account name they'll log in with")
+    inv.add_argument("--admin", action="store_true", help="an admin account (needs TOTP to act as admin)")
+    inv.add_argument("--grant", action="append", default=[], metavar="PROJECT",
+                     help="a private project they get (repeat for more)")
+    inv.set_defaults(run=invite_new)
+    inv_sub = inv.add_subparsers(dest="action")
+    inv_sub.add_parser("list").set_defaults(run=invite_list)
+    rev = inv_sub.add_parser("revoke")
+    rev.add_argument("--id", type=int, required=True)
+    rev.set_defaults(run=invite_revoke)
+
+    usr = sub.add_parser("user", help="accounts").add_subparsers(dest="action", required=True)
+    usr.add_parser("list").set_defaults(run=user_list)
+    for action, text in (("reset", "lost password or phone: a reset link"),
+                         ("off", "switch an account off (logged out everywhere)"), ("on", "switch it back on")):
+        cmd = usr.add_parser(action, help=text)
+        cmd.add_argument("--name", required=True)
+        cmd.set_defaults(run=user_reset if action == "reset" else user_on_off)
+
+    grt = sub.add_parser("grant", help="who sees which private project").add_subparsers(dest="action", required=True)
+    for action in ("add", "remove"):
+        cmd = grt.add_parser(action)
+        cmd.add_argument("--user", required=True)
+        cmd.add_argument("--project", required=True)
+        cmd.set_defaults(run=grant_change)
+
     args = p.parse_args(argv)
-    args.run(args, config.from_env())
+    if args.run is invite_new and not args.name:
+        p.error("invite needs --name (or: invite list, invite revoke --id N)")
+    try:
+        args.run(args, config.from_env())
+    except accounts.Refused as e:
+        sys.exit(f"refused: {e}")
 
 
 if __name__ == "__main__":

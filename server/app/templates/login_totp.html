@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Code · PLONKFLASH{% endblock %}
+{% block main %}
+  <section class="sec"><div class="wrap narrow">
+    <p class="sec-eyebrow">Step 2 of 2</p>
+    <div class="panel">
+      <div class="panel-h">▚ AUTHENTICATOR CODE<span class="rule" aria-hidden="true">══════════════════</span></div>
+      <form class="panel-b form" method="post" action="/login/totp">
+        {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <input type="hidden" name="next" value="{{ next }}">
+        <label>The 6-digit code for PlonkFlash in your authenticator app
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus></label>
+        <button class="btn">▸ Continue</button>
+        <p class="note">Lost the phone? Aaron can send you a reset link.</p>
+      </form>
+    </div>
+  </div></section>
+{% endblock %}

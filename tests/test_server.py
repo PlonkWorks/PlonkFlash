@@ -278,7 +278,8 @@ def test_anything_but_a_real_release_file_is_404(client, env, path):
     assert client.get(path).status_code == 404
 
 
-def test_a_private_project_is_not_served_yet(env):
+def test_logged_out_a_private_project_is_not_served(env):
+    """Logged out, a private project is a 404 everywhere (accounts: tests/test_accounts.py)."""
     admin.main(["project", "add", "--id", "secret", "--name", "Secret", "--chip", "ESP32-S3",
                 "--board", "m5stack-cores3", "--private"])
     client = TestClient(create_app(env["settings"]))

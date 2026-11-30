@@ -72,6 +72,21 @@
 > - **Signing stays on the USB path too.** The site only ever serves releases signed by the
 >   release key, through the same pipeline OTA will use later.
 
+> ## Update 3, 2026-11-30: step 4c decisions
+>
+> Aaron's calls before 4c was built (details: [`ACCOUNTS.md`](ACCOUNTS.md)):
+>
+> | Question | Decision |
+> |---|---|
+> | Managing people | **Web admin pages** (invites, grants, visibility) behind the admin login + TOTP, **plus** the command-line tool on grendle for the first admin and for lockouts |
+> | A private project's files, without a grant | **All gated**: pages, factory **and** Launcher image, `/ota/` manifests. This replaces section 3's "a private project's OTA image URL is public" until OTA resumes; it's decided again then. PlonkAdventure doesn't mind: its game server does its updates. |
+> | Setting up TOTP | A **QR code** (the `segno` library, inline SVG). TOTP itself is RFC 6238 in the standard library. |
+>
+> The Phase 4 spike is answered by reading the vendored code: esp-web-tools downloads with a
+> plain `fetch()`, which sends the login cookie on same-site requests, so a private project
+> flashes with no changes to the flasher. 4c ships as two PRs: accounts (pages, CLI, the gate),
+> then the web admin pages. The fail2ban jail follows in plonklab-ops.
+
 
 ---
 

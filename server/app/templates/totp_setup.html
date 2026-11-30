@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Turn on TOTP · PLONKFLASH{% endblock %}
+{% block main %}
+  <section class="sec"><div class="wrap narrow">
+    <a class="backlink" href="/account">◂ Your account</a>
+    <div class="panel">
+      <div class="panel-h">▚ TURN ON TOTP<span class="rule" aria-hidden="true">══════════════════════════</span></div>
+      <form class="panel-b form" method="post" action="/account/totp">
+        {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+        <ol class="steps">
+          <li>Open your authenticator app (Aegis, 2FAS, Google Authenticator, 1Password, …) and add an account.</li>
+          <li>Scan this code, or type the key under it.</li>
+          <li>Type the 6-digit code the app shows, to prove it works.</li>
+        </ol>
+        <div class="qr">{{ qr|safe }}</div>
+        <p class="secret"><code>{{ secret }}</code></p>
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <label>Code from the app <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+        <button class="btn">▸ Turn it on</button>
+      </form>
+    </div>
+  </div></section>
+{% endblock %}

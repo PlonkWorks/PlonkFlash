@@ -23,6 +23,7 @@ services:
 
     volumes:
       - ./data:/data        # the SQLite database + release files. Back this up.
+                            # data/logs/auth.log: login events, read by the fail2ban jail
 
     # Locked down: nothing but /data and /tmp is writable, and no extra privileges at all.
     read_only: true
