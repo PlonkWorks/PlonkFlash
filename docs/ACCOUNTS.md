@@ -19,6 +19,17 @@ someone is locked out. The code is in `server/app/`: `access.py` (the rule), `au
 - Logged out, a private project answers like one that doesn't exist, so its name isn't given away.
 - An admin account acts as admin **only once TOTP is on**. Until then it sees what a friend sees.
 
+## The admin page: `/admin`
+
+Everything below except adding projects can also be done at **flash.plonklab.com/admin**:
+invite (with private projects ticked), give or take projects, make a project public or private,
+switch accounts off and on, make reset links, revoke open links, and read the audit log. It
+needs your admin account **with TOTP on**. A link it makes is shown **once**, on the page that
+answers, so copy it then.
+
+Your own account can't be switched off or reset from the page (one wrong tap would lock you out
+of the page you'd need to undo it). Use the command-line tool for that.
+
 ## The command-line tool, on grendle
 
 ```bash
