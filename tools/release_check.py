@@ -8,8 +8,8 @@ BEFORE anyone is asked to approve it, then writes the manifest that gets signed.
           - the repo is in ci/projects.json
           - the run is that repo's own release workflow (projects.json "workflow")
           - it was triggered by a push to main, and it succeeded
-          - it's the NEWEST run on main that built a release: later merges that didn't bump
-            VERSION built nothing and don't count, but a newer release build makes this one
+          - it's the NEWEST run on main that built a release: later runs that built nothing
+            (VERSION already published) don't count, but a newer release build makes this one
             unsignable, so an older release can't be replayed. (The server also refuses any
             version that isn't newer.) Uses only the Actions API, all this token may read.
           - it uploaded the release artifact (projects.json "artifact"), and that hasn't expired
@@ -114,10 +114,12 @@ def check_provenance(api, repo: str, run_id: int) -> dict:
 
     # Only the NEWEST release build of main can be signed (Aaron's choice B, 2026-11-29). Walk
     # the workflow's successful push runs on main, newest first; the first one that built a
-    # release (it has the artifact, even if that has since expired) must be this run. Merges
-    # that don't bump VERSION build nothing, so they don't strand a release waiting to be
-    # signed. A replay of an older release is still impossible: a newer release build makes it
-    # unsignable here, and the server refuses any version that isn't newer than the last.
+    # release (it has the artifact, even if that has since expired) must be this run. Runs that
+    # built nothing (their VERSION was already published) are skipped. A merge while a version
+    # waits to be signed rebuilds it, and then only that newer build can be signed, which is the
+    # point: what's signed is what's on main. A replay of an older release is still impossible:
+    # a newer release build makes it unsignable here, and the server refuses any version that
+    # isn't newer than the last.
     # (Actions API only: the branch API would need Contents: read, which this token lacks.)
     workflow_file = cfg["workflow"].rsplit("/", 1)[-1]
     recent = api.get_json(f"/repos/{full}/actions/workflows/{workflow_file}/runs"
