@@ -163,7 +163,7 @@ def csrf_ok(session: Session | None, sent: str | None) -> bool:
 # DELETE tabs and newlines from a URL, so "/<tab>/evil.example" would become "//evil.example",
 # another site; and many read "\\" as "/". The first character after the "/" may not be another
 # "/" or "\\" (that would also be another site).
-_NEXT_RE = re.compile(r"/(?![/\\])[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*")
+NEXT_RE = re.compile(r"/(?![/\\])[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*")
 
 
 def safe_next(path: str | None, fallback: str = "/") -> str:
@@ -174,8 +174,9 @@ def safe_next(path: str | None, fallback: str = "/") -> str:
         "/\\evil.example", "/<tab>/evil.example"              no: each one is another site
 
     Two independent checks: the allowlist above, then the standard library must agree there's
-    no scheme and no host in it (the check CodeQL's open-redirect rule looks for)."""
-    if not path or not _NEXT_RE.fullmatch(path):
+    no scheme and no host in it. This one fills in forms (the hidden "next" field); the actual
+    redirect, account_pages.go_next, repeats the same check inline."""
+    if not path or not NEXT_RE.fullmatch(path):
         return fallback
     parts = urllib.parse.urlsplit(path)
     if parts.scheme or parts.netloc:

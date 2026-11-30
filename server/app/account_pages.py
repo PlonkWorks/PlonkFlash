@@ -31,11 +31,26 @@ def router(site) -> APIRouter:
     def go(path: str) -> RedirectResponse:
         return RedirectResponse(path, status_code=303)          # 303: the browser follows with GET
 
-    def with_next(path: str, next: str) -> str:
-        return f"{path}?next={urllib.parse.quote(next, safe='/')}"
+    def go_next(next: str, via: str | None = None) -> RedirectResponse:
+        """Send the browser on to `next`, the address it was heading for before logging in. With
+        `via`, go there first and carry `next` along (the TOTP step).
+
+        `next` comes from the visitor, so it's checked RIGHT HERE, in front of the redirect,
+        and anything that isn't a plain path on this site becomes "/". (auth.safe_next has the
+        why. The check is repeated inline, not called, because CodeQL's open-redirect rule only
+        sees a guard that sits in the same function as the redirect: PR #20.)"""
+        if (auth.NEXT_RE.fullmatch(next)
+                and not urllib.parse.urlsplit(next).netloc and not urllib.parse.urlsplit(next).scheme):
+            target = next
+        else:
+            target = "/"
+        if via is not None:
+            target = f"{via}?next={urllib.parse.quote(target, safe='/')}"
+        return RedirectResponse(target, status_code=303)
 
     def need_login(path: str) -> RedirectResponse:
-        return go(with_next("/login", path))
+        """`path` is always one of this file's own constants ("/account", ...)."""
+        return go_next(path, via="/login")
 
     # --- logging in ------------------------------------------------------------------------------
     @r.get("/login")
@@ -43,9 +58,9 @@ def router(site) -> APIRouter:
         with site.conn() as c:
             session = site.session(request, c)
         if session is not None and session.needs_totp:
-            return go(with_next("/login/totp", auth.safe_next(next)))
+            return go_next(next, via="/login/totp")
         if session is not None:
-            return go(auth.safe_next(next))
+            return go_next(next)
         return site.page(request, "login.html", {"next": auth.safe_next(next), "error": None}, None)
 
     @r.post("/login")
@@ -71,10 +86,10 @@ def router(site) -> APIRouter:
             token = auth.start_session(c, user["id"])
         if user["totp_secret"]:
             site.auth_log.write("password-ok", ip, name)
-            response = go(with_next("/login/totp", next))
+            response = go_next(next, via="/login/totp")
         else:
             site.auth_log.write("login-ok", ip, name)
-            response = go(next)
+            response = go_next(next)
         auth.set_session_cookie(response, token)
         return response
 
@@ -111,7 +126,7 @@ def router(site) -> APIRouter:
                                  "Use the newest code in your app."}, session, 401)
             c.execute("UPDATE sessions SET totp_passed = 1 WHERE token_hash = ?", (session.token_hash,))
         site.auth_log.write("login-ok", ip, name)
-        return go(next)
+        return go_next(next)
 
     @r.post("/logout")
     def logout(request: Request, csrf_token: str = Form("")):
