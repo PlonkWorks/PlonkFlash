@@ -136,10 +136,12 @@ update (docs/PLAN.md, Update 4). PlonkFlash's sign job adds it.
 
 **Setup per project:**
 - `ci/projects.json`: `"app_signing": {"scheme": "esp-idf-v2", "pubkey": "keys/apps/<project>.pub.pem",
-  "secret": "<SECRET_NAME>", "keep_clear_from": "0x630000"}`
+  "key_var": "<SECRET_NAME>", "keep_clear_from": "0x630000"}`
 - its public key committed at that path (the same as the firmware repo's)
-- the private key as `<SECRET_NAME>` in PlonkFlash's **`release`** environment. Only the sign job's
-  app-signing step gets it, and only for that project.
+- the private key as `<SECRET_NAME>` in PlonkFlash's **`release`** environment
+- **one line in `sign.yml`**, in the app-signing step's `env:`, naming that secret **statically**.
+  Never `secrets[<computed name>]`: GitHub hands a job that looks a secret up by a computed name
+  EVERY secret it can see (CodeQL `actions/excessive-secrets-exposure`, caught on PR #24).
 
 ## Private projects: the release gate's status token
 

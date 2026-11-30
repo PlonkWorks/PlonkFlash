@@ -26,7 +26,7 @@ def setup(tmp_path, monkeypatch):
     projects.write_text(json.dumps({"repos": {REPO: {
         "project": "plonkadventure", "name": "PlonkAdventure", "chip": C5, "board": "plonkscanv2",
         "workflow": ".github/workflows/release.yml", "artifact": "release",
-        "app_signing": {"scheme": "esp-idf-v2", "pubkey": public, "secret": "PLONKADV_APP_SIGNING_KEY",
+        "app_signing": {"scheme": "esp-idf-v2", "pubkey": public, "key_var": "PLONKADV_APP_SIGNING_KEY",
                         "keep_clear_from": "0x630000"}}}}))
     monkeypatch.setattr(release_check, "PROJECTS", projects)
     monkeypatch.setenv("APP_KEY", open(private).read())
@@ -134,7 +134,7 @@ def test_an_already_signed_app_is_refused_at_staging(setup):
         stage(setup)
 
 
-def test_provenance_hands_the_sign_job_only_this_projects_key_secret(setup):
+def test_provenance_names_this_projects_key_variable(setup):
     from test_release_check import FakeApi, GOOD_RUN   # noqa: F401  (reused shape, different repo below)
     import copy
     run = copy.deepcopy(GOOD_RUN)
@@ -151,7 +151,7 @@ def test_provenance_hands_the_sign_job_only_this_projects_key_secret(setup):
                 return {"artifacts": [{"name": "release", "expired": False}]}
             raise AssertionError(path)
     facts = release_check.check_provenance(Api(), REPO, RUN)
-    assert facts["app_key_secret"] == "PLONKADV_APP_SIGNING_KEY"
+    assert facts["app_key_var"] == "PLONKADV_APP_SIGNING_KEY"
 
 
 def test_the_plonkwave_path_refuses_an_app_signing_project(setup):

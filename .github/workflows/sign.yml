@@ -20,7 +20,7 @@ name: sign
 #            public key, and the image hashes against the manifest.
 #            For a project whose app carries an ESP-IDF signature (ci/projects.json "app_signing",
 #            e.g. PlonkAdventure; docs/PLAN.md Update 4), it first signs the app with THAT project's
-#            key (one more secret in "release", named in projects.json), builds the factory image
+#            key (one more secret in "release", named in projects.json AND statically below), builds the factory image
 #            around it and writes the manifest (tools/release_check.py finish). Same rules: our own
 #            stdlib Python + openssl only, and the app key is checked against its COMMITTED public key.
 #   publish  environment "publish" (main only): the publish token. curl only.
@@ -64,9 +64,9 @@ jobs:
     environment: check
     outputs:
       head_sha: ${{ steps.provenance.outputs.head_sha }}
-      # The name (never the value) of this project's app-signing secret, from projects.json on
-      # main; empty for projects like PlonkWave whose app isn't ESP-IDF-signed.
-      app_key_secret: ${{ steps.provenance.outputs.app_key_secret }}
+      # The NAME (never the value) of this project's app-signing key variable, from projects.json
+      # on main; empty for projects like PlonkWave whose app isn't ESP-IDF-signed.
+      app_key_var: ${{ steps.provenance.outputs.app_key_var }}
     steps:
       - name: Checkout (main)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,12 +128,15 @@ jobs:
           name: to-sign
           path: to-sign
 
-      # Only for projects whose app carries an ESP-IDF signature. Only this step gets that one
-      # key (secrets[...] picks the secret projects.json names, on main); the build never sees it.
+      # Only for projects whose app carries an ESP-IDF signature, and only this step gets the key.
+      # Each project's secret is named HERE, statically, one line per project. Never
+      # secrets[<computed name>]: a job that looks a secret up by a computed name is handed EVERY
+      # secret it can see (CodeQL actions/excessive-secrets-exposure, PR #24). A project whose
+      # key_var has no line here gets an empty key, and `finish` refuses to sign.
       - name: Sign the app with its ESP-IDF key, build the factory image, write the manifest
-        if: needs.check.outputs.app_key_secret != ''
+        if: needs.check.outputs.app_key_var != ''
         env:
-          APP_SIGNING_KEY: ${{ secrets[needs.check.outputs.app_key_secret] }}
+          APP_SIGNING_KEY: ${{ needs.check.outputs.app_key_var == 'PLONKADV_APP_SIGNING_KEY' && secrets.PLONKADV_APP_SIGNING_KEY || '' }}
         run: python3 tools/release_check.py finish --dir to-sign --app-key-env APP_SIGNING_KEY
 
       - name: Sign, then check the signature and both images against the committed key

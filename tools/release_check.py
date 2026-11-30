@@ -158,9 +158,10 @@ def check_provenance(api, repo: str, run_id: int) -> dict:
     need(not found[0].get("expired"), "its artifact has expired: re-run the release workflow")
     return {"head_sha": run["head_sha"], "artifact": cfg["artifact"],
             "title": (run.get("display_title") or "").strip(),
-            # The name of the "release" environment secret holding this project's ESP-IDF app
-            # signing key, or "" (sign.yml gives that one secret to the sign job, nothing else).
-            "app_key_secret": (cfg.get("app_signing") or {}).get("secret", "")}
+            # The NAME of the "release" environment variable that holds this project's ESP-IDF
+            # app-signing key ("" if its app isn't signed). Never the key itself: sign.yml names
+            # that one variable statically and passes it to the app-signing step alone.
+            "app_key_var": (cfg.get("app_signing") or {}).get("key_var", "")}
 
 
 # --- the manifest ----------------------------------------------------------------------------
@@ -245,7 +246,7 @@ def app_signing_of(repo: str, cfg: dict) -> dict:
     signing = cfg.get("app_signing")
     if not isinstance(signing, dict) or signing.get("scheme") != "esp-idf-v2":
         raise Refused(f"ci/projects.json {repo}: app_signing must say scheme esp-idf-v2")
-    for field in ("pubkey", "secret", "keep_clear_from"):
+    for field in ("pubkey", "key_var", "keep_clear_from"):
         if not isinstance(signing.get(field), str) or not signing[field]:
             raise Refused(f"ci/projects.json {repo}: app_signing needs {field!r}")
     if not (ROOT / signing["pubkey"]).is_file():
@@ -413,7 +414,7 @@ def main(argv=None, api=None):
             api = api or Api(os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_API_URL", "https://api.github.com"))
             facts = check_provenance(api, args.repo, args.run_id)
             lines = [f"head_sha={facts['head_sha']}", f"artifact={facts['artifact']}",
-                     f"app_key_secret={facts['app_key_secret']}"]
+                     f"app_key_var={facts['app_key_var']}"]
             print("\n".join(lines))
             # Write the step outputs ourselves: piping into `tee` would hide a failure here.
             out = os.environ.get("GITHUB_OUTPUT")

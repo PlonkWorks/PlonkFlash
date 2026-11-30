@@ -214,3 +214,15 @@ def test_a_symlinked_part_or_a_wrong_chip_bootloader_is_refused(build):
     (build / "parts" / "bootloader.bin").symlink_to("/etc/hostname")
     with pytest.raises(eas.Refused, match="no regular file bootloader.bin"):
         eas.merge(layout, str(build / "parts"), app, 0x630000, C5)
+
+
+def test_an_unsigned_app_whose_last_sector_starts_with_0xE7_is_still_unsigned(keys):
+    """Regression (PR #24 CI): the check used to look only at that first byte, so one random build
+    in 256 was refused as "already signed". Now magic, version and CRC must all agree."""
+    private, public = keys
+    image = bytearray(esp_image(size=40 * 4096))
+    image[-4096] = 0xE7                           # the magic byte, by chance
+    image[-4095] = 0x03                           # even the right version byte
+    assert not eas.has_signature_sector(bytes(image))
+    signed = eas.sign_app(bytes(image), private, public, C5)
+    assert eas.has_signature_sector(signed) and eas.verify_app(signed, public)

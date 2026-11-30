@@ -139,7 +139,14 @@ def check_image_header(data: bytes, chip: str, what: str) -> None:
 
 
 def has_signature_sector(data: bytes) -> bool:
-    return len(data) >= 2 * SECTOR and len(data) % SECTOR == 0 and data[-SECTOR] == SIG_MAGIC
+    """True if the image ends in a VALID signature block: magic, version AND CRC32, as espsecure's
+    validate_signature_block checks. (Only the magic byte isn't enough: an unsigned app's last
+    sector starts with 0xE7 one time in 256, and that once refused a good build in CI.)"""
+    if len(data) < 2 * SECTOR or len(data) % SECTOR:
+        return False
+    block = data[-SECTOR:-SECTOR + SIG_BLOCK_SIZE]
+    return (block[0] == SIG_MAGIC and block[1] in (0x02, SIG_VERSION_ECDSA)
+            and struct.unpack("<I", block[1196:1200])[0] == zlib.crc32(block[:1196]) & 0xFFFFFFFF)
 
 
 def signature_block(digest: bytes, x: int, y: int, r: int, s: int) -> bytes:
