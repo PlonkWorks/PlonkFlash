@@ -2,6 +2,8 @@
 # same thing; bump on purpose. tools/plonk-release itself needs none of these: it's standard
 # library + the openssl command, because it runs in the release "sign" job.
 pytest==9.2.0
+esptool==5.3.1       # espsecure + merge-bin: the tests check tools/esp_app_sign.py against Espressif's
+                     # own tools, at the version ESP-IDF 6.0.2 ships (NEVER used by the sign job itself)
 httpx2==2.16.2         # FastAPI's TestClient talks to the server through it (Starlette's successor to httpx)
 # The server's own dependencies (fastapi, cryptography, ...), at exactly the versions it ships with.
 # cryptography is also the independent second implementation the test vectors are checked with.
