@@ -88,6 +88,56 @@
 > then the web admin pages. The fail2ban jail follows in plonklab-ops.
 
 
+> ## Update 4, 2026-11-30: step 4e, with PlonkAdventure as the first project
+>
+> Aaron moved **4e before 4d**, and the onboarding skill is written by onboarding a real repo:
+> **PlonkAdventure** (`PlonkAdventure-client`, private, ESP-IDF 6.0.2, ESP32-C5, PlonkScanV2
+> Rev 1 and Rev 2 with one image). PlonkWave (PlatformIO) stays the second reference, so the skill
+> covers both build systems.
+>
+> **What PlonkAdventure needs that PlonkWave didn't** (all checked in the code, 2026-11-30):
+>
+> | Need | Why |
+> |---|---|
+> | Its app is **signed with the game's ESP-IDF key** (Secure Boot V2 format, no secure boot) | IDF 6.0.2 without secure boot trusts only the key that signed the **running** app (`secure_boot_signatures_app.c`). An unsigned app from the flasher would refuse every later update from the game server. |
+> | A **private** project's release gate | `release_gate.sh` asks the public manifest URL, and a private project answers 404 to strangers (4c), so the gate could never see "already published". |
+> | `sign.yml`'s "It's live" step | It reads `webflash.json` anonymously: the same 404. |
+> | The version lives in `firmware/CMakeLists.txt` (`PROJECT_VER`) | Not in `./VERSION`. |
+>
+> **Aaron's decisions:**
+>
+> 1. **PlonkFlash signs both.** The game repo's CI builds the app **unsigned**
+>    (`CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n` in a CI-only overlay; update checking stays
+>    on). The `sign` job, which Aaron approves anyway, adds the ESP-IDF V2 signature with the
+>    game key, puts the factory image back together around the signed app, then signs the
+>    manifest as today. The game key becomes a second secret in the **`release`** environment.
+>    The job still runs only stdlib Python + openssl: a V2 block is SHA-256 + ECDSA P-256 +
+>    `struct.pack` + CRC32. The **Launcher** image is then exactly what the game server can
+>    serve over OTA.
+> 2. **A per-project status token** for private gates. `plonkflash-admin` issues a read-only
+>    token for one project. It can only ask "is version X of this project published?"
+>    (`GET /api/v1/status/<project>/<version>`). The server keeps its hash, and the firmware repo
+>    keeps it as a secret. Strangers learn nothing about private projects.
+> 3. "It's live" reads the **publish answer** (it already says what was stored) instead of
+>    `webflash.json`.
+>
+> **The work, in order** (each a PR; Aaron merges):
+>
+> | # | Repo | What |
+> |---|---|---|
+> | 1 | PlonkFlash | Status tokens: schema **v3**, `token add/list/revoke` in the CLI, the status endpoint, tests |
+> | 2 | PlonkFlash | App signing in `sign.yml` for projects whose `ci/projects.json` entry says `"app_signing": "esp-idf-v2"`: the artifact carries the parts and their offsets, `tools/esp_app_sign.py` signs and re-merges, "It's live" from the publish answer. Tests cross-check every signature with `espsecure` (test-only, pinned). |
+> | 3 | PlonkAdventure-client | `release.yml` (pinned `espressif/idf:v6.0.2` image, prod server, unsigned app), the private gate, the "🔏 Sign" reminder, release names `PlonkAdventure-factory-<v>.bin` / `-Launcher-<v>.bin` |
+> | 4 | PlonkFlash + grendle | `ci/projects.json` + the `sign.yml` choice; `project add --id plonkadventure --private --chip ESP32-C5 --board plonkscanv2`; a status token (pin bump in plonklab-ops for #1 and #2) |
+> | 5 | Aaron (GitHub) | `FIRMWARE_READ_TOKEN` gets PlonkAdventure-client; the game key goes in the `release` environment; the status token goes in the game repo's secrets |
+> | 6 | bench | A first release, signed, on the flasher. Flashed to the **Rev 1 dev board**, it must take a game-server OTA (proof the signature is right on metal) and keep its `creds` partition |
+> | 7 | Kate's skill | `plonkflash-onboarding`: established and fresh repos, PlatformIO and ESP-IDF, public and private, written from 1-6 |
+>
+> **Flashing keeps the board's credentials.** The factory image ends inside `ota_0`, and `nvs` +
+> `creds` sit at `0x630000`+, so a USB flash leaves the token and Wi-Fi alone. Ticking "erase" wipes
+> them, so the board needs `provision.sh` again. The project page says so. A brand-new board
+> still needs Aaron's `provision.sh` before it can sync (token over USB, Track A decision).
+
 ---
 
 ## 0. Context: why we're doing this
