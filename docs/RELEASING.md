@@ -107,6 +107,30 @@ answers **401** (a token is configured, and you didn't send it). **503** means t
 
 **Rotating it** is the same commands. Both places get the new token at once.
 
+## Private projects: the release gate's status token
+
+A release gate builds a version only if it isn't published yet. For a public project it asks the
+public manifest URL. A **private** project answers that with 404 to anyone without a grant (step
+4c), so its gate asks with a **status token** instead:
+
+```bash
+# on grendle: one token per private project, shown ONCE
+sudo docker exec plonkflash python -m app.admin token add --project plonkadventure \
+    --note "PlonkAdventure-client secret PLONKFLASH_STATUS_TOKEN"
+```
+
+It goes in the firmware repo as the Actions secret **`PLONKFLASH_STATUS_TOKEN`**. The gate sends
+`GET /api/v1/status/<project>/<version>` with `Authorization: Bearer <token>`:
+
+| Answer | Means |
+|---|---|
+| 200 | published: nothing to build |
+| 404 | not published yet: build |
+| 401 | no token, a wrong or revoked one, or one for another project. Fix the token, don't build. |
+
+The token can do nothing else: no files, no pages, no publishing. Leaked, it tells someone which
+versions of that one project are out. `token list` shows them all, and `token revoke --id N` ends one.
+
 ## Adding a firmware repo
 
 That's the onboarding skill (step 4e). In short:

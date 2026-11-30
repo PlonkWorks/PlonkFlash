@@ -11,6 +11,8 @@ The database: one SQLite file. Small, readable, and backed up as a single file.
     invites       single-use links: a new account, or a password/TOTP reset for an existing one
     invite_grants the projects a new account gets the moment its invite is used
     sessions      who is logged in (the browser holds a random token, we keep only its hash)
+  added in v3 (step 4e, private release gates):
+    status_tokens read-only tokens, one project each, that may ask only "is version X published?"
 
 Schema changes are MIGRATIONS: numbered SQL scripts that run once, in order, each in its own
 transaction. A database is never rebuilt, so grendle keeps every release across an upgrade.
@@ -102,6 +104,17 @@ CREATE TABLE sessions (
     totp_pending TEXT,                                   -- a TOTP secret being set up, until confirmed
     created     TEXT NOT NULL,
     expires     TEXT NOT NULL
+);
+""",
+    3: """
+CREATE TABLE status_tokens (
+    id          INTEGER PRIMARY KEY,                     -- what the admin tool calls it (the token is secret)
+    token_hash  TEXT NOT NULL UNIQUE,                    -- sha256 of the token
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    note        TEXT NOT NULL DEFAULT '',                -- where it lives: "PlonkAdventure-client secret"
+    created_by  TEXT NOT NULL,
+    created     TEXT NOT NULL,
+    revoked_at  TEXT                                     -- set = the token answers 401 from then on
 );
 """,
 }
