@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Log in · PLONKFLASH{% endblock %}
+{% block main %}
+  <section class="sec"><div class="wrap narrow">
+    <p class="sec-eyebrow">Accounts are by invite</p>
+    <div class="panel">
+      <div class="panel-h">▚ LOG IN<span class="rule" aria-hidden="true">══════════════════════════════</span></div>
+      <form class="panel-b form" method="post" action="/login">
+        {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+        <input type="hidden" name="next" value="{{ next }}">
+        <label>Name <input name="name" value="{{ name or '' }}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="btn">▸ Log in</button>
+        <p class="note">No account? You don't need one for public firmware. Private projects are
+          for people Aaron has invited. Forgot your password? Ask Aaron for a reset link.</p>
+      </form>
+    </div>
+  </div></section>
+{% endblock %}

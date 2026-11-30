@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · PLONKFLASH{% endblock %}
+{% block main %}
+  <section class="sec"><div class="wrap narrow">
+    <div class="panel">
+      <div class="panel-h">▚ {{ title|upper }}<span class="rule" aria-hidden="true">══════════════════════════════</span></div>
+      <div class="panel-b">
+        <p>{{ text }}</p>
+        <p><a href="/">◂ All firmware</a>{% if not me and next %} · <a href="/login?next={{ next|urlencode }}">Log in ▸</a>{% endif %}</p>
+      </div>
+    </div>
+  </div></section>
+{% endblock %}

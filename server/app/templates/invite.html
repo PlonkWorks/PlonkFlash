@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Welcome · PLONKFLASH{% endblock %}
+{% block main %}
+  <section class="sec"><div class="wrap narrow">
+    <p class="sec-eyebrow">{% if invite.kind == "reset" %}Reset link{% else %}You're invited{% endif %}</p>
+    <div class="panel">
+      <div class="panel-h">▚ {% if invite.kind == "reset" %}NEW PASSWORD{% else %}SET UP YOUR ACCOUNT{% endif %}<span class="rule" aria-hidden="true">══════════════════</span></div>
+      <form class="panel-b form" method="post">
+        {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+        <div class="kv"><span class="k">Your name here</span><span class="v"><strong>{{ invite.name }}</strong></span></div>
+        {% if invite.kind == "reset" %}
+        <p class="note">Your old password and authenticator code are switched off. Choose a new password.</p>
+        {% endif %}
+        <input type="text" name="username" value="{{ invite.name }}" autocomplete="username" hidden>
+        <label>Password (12 characters or more) <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required autofocus></label>
+        <label>The same password again <input name="password2" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+        <button class="btn">▸ {% if invite.kind == "reset" %}Save the new password{% else %}Create my account{% endif %}</button>
+        <p class="note">This link works once. A few random words make a password that's strong and easy to type.</p>
+      </form>
+    </div>
+  </div></section>
+{% endblock %}

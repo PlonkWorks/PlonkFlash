@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ me.name }} · PLONKFLASH{% endblock %}
+{% block main %}
+  <section class="post-head"><div class="wrap">
+    <div class="post-meta">
+      {% if me.is_admin %}<span class="chip tag">admin</span>{% endif %}
+      {% if me.totp_secret %}<span class="chip good">TOTP on</span>{% else %}<span class="chip">TOTP off</span>{% endif %}
+    </div>
+    <h1 class="post-title">{{ me.name }}</h1>
+  </div></section>
+
+  <section class="sec tight"><div class="wrap cols">
+    <div>
+      {% if message %}<p class="okmsg" role="status">{{ message }}</p>{% endif %}
+      {% if error %}<p class="alert spaced" role="alert">{{ error }}</p>{% endif %}
+      {% if admin_without_totp %}
+      <p class="alert spaced">Your account is an admin account, but admin powers need TOTP.
+        Until it's on, you see what a friend's account sees. <a href="/account/totp">Turn on TOTP ▸</a></p>
+      {% endif %}
+
+      <div class="panel">
+        <div class="panel-h">▚ YOUR PROJECTS<span class="rule" aria-hidden="true">══════════════════════════════════</span></div>
+        {% if me.is_admin and me.totp_secret %}
+        <p class="empty">As admin you see every project, public and private.</p>
+        {% elif projects %}
+        <div class="areas-grid">
+          {% for p in projects %}
+          <a class="menu-row" href="/p/{{ p.id }}"><span class="mkey">▸</span><span class="mname">{{ p.name }}</span></a>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="empty">No private projects yet. Public firmware is on the front page.</p>
+        {% endif %}
+      </div>
+
+      <div class="panel">
+        <div class="panel-h">▚ CHANGE PASSWORD<span class="rule" aria-hidden="true">════════════════════════════════</span></div>
+        <form class="panel-b form" method="post" action="/account/password">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="text" name="username" value="{{ me.name }}" autocomplete="username" hidden>
+          <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+          <label>New password (12 characters or more) <input name="new" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+          <label>The new password again <input name="new2" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+          <button class="btn">▸ Change password</button>
+        </form>
+      </div>
+    </div>
+
+    <aside>
+      <div class="panel">
+        <div class="panel-h">▚ TOTP<span class="rule" aria-hidden="true">══════════</span></div>
+        <div class="panel-b">
+          {% if me.totp_secret %}
+          <p class="note">On: logging in asks for the code from your authenticator app.
+            New phone, or lost it? Ask Aaron for a reset link.</p>
+          {% else %}
+          <p class="note">Off. With TOTP on, a stolen password alone can't log in.
+            {% if me.is_admin %}<strong>Required for admin.</strong>{% endif %}</p>
+          <a class="btn" href="/account/totp">▸ Turn on TOTP</a>
+          {% endif %}
+        </div>
+      </div>
+    </aside>
+  </div></section>
+{% endblock %}

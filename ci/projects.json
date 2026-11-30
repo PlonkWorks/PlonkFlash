@@ -1,5 +1,5 @@
 {
-  "about": "The firmware repos sign.yml will sign for, and only these. Each repo's release workflow builds on a push to main and uploads one artifact; sign.yml checks where that artifact came from before anyone is asked to approve. The project, chip and board must match the project registered on the server (plonkflash-admin), or the publish is refused there too. 'name' is the project id with its capitals: the artifact holds <name>-factory-<version>.bin (the complete install), <name>-Launcher-<version>.bin (the app alone, for a launcher and OTA) and build-info.json. Adding a repo: the 4e onboarding skill.",
+  "about": "The firmware repos sign.yml will sign for, and only these. Each repo's release workflow builds on a push to main and uploads one artifact; sign.yml checks where that artifact came from before anyone is asked to approve. The project, chip and board must match the project registered on the server (plonkflash-admin), or the publish is refused there too. 'name' is the project id with its capitals: the artifact holds <name>-factory-<version>.bin (the complete install), <name>-Launcher-<version>.bin (the app alone, for a launcher and OTA) and build-info.json. A repo whose app checks its updates' ESP-IDF signature (PlonkAdventure) has 'app_signing': PlonkFlash signs that app too, with the key in key_var (docs/RELEASING.md). 'keep_clear_from' is where the board keeps what a flash must never erase. Adding a repo: the 4e onboarding skill.",
   "repos": {
     "PlonkWave": {
       "project": "plonkwave",
@@ -8,6 +8,20 @@
       "board": "m5stack-cores3",
       "workflow": ".github/workflows/release.yml",
       "artifact": "release"
+    },
+    "PlonkAdventure-client": {
+      "project": "plonkadventure",
+      "name": "PlonkAdventure",
+      "chip": "ESP32-C5",
+      "board": "plonkscanv2",
+      "workflow": ".github/workflows/release.yml",
+      "artifact": "release",
+      "app_signing": {
+        "scheme": "esp-idf-v2",
+        "pubkey": "keys/apps/plonkadventure.pub.pem",
+        "key_var": "PLONKADV_APP_SIGNING_KEY",
+        "keep_clear_from": "0x630000"
+      }
     }
   }
 }

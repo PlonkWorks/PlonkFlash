@@ -147,3 +147,39 @@ code { font-family: var(--mono); font-size: 0.92em; color: var(--cyan); }
 @media (max-width: 640px) { .topbar .dim { display: none; } .navlinks { gap: 14px; } }
 /* Respect "reduce motion": no blinking cursor. */
 @media (prefers-reduced-motion: reduce) { .cursor { animation: none; } }
+
+/* --- accounts: forms, the log-out button in the menu, the TOTP QR code --- */
+.narrow { max-width: 560px; }
+.form { display: grid; gap: 16px; }
+.form label { display: grid; gap: 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
+.form input { font: 15px var(--mono); color: var(--ink); background: var(--well); border: 1px solid var(--line); padding: 10px 12px; text-transform: none; letter-spacing: 0; }
+.form input:focus { outline: 2px solid var(--cyan); outline-offset: 1px; border-color: var(--cyan); }
+.form .btn { justify-self: start; }
+.note { color: var(--dim); font-size: 13px; margin: 0; }
+.okmsg { border: 1px solid var(--ok); color: var(--ok); padding: 10px 14px; font-size: 13px; margin: 0 0 22px; }
+.alert.spaced { margin-bottom: 22px; }
+.navform { display: contents; }
+.navform .navlink { background: none; border-top: 0; border-left: 0; border-right: 0; font: inherit; font-size: 13px; cursor: pointer; }
+/* Always black on white, whatever the theme: some authenticator apps can't read light-on-dark.
+   Lifted above the CRT scanlines (.scanfx, z-index 60): stripes across a QR code can stop a
+   phone from reading it (seen in a screenshot on 2026-11-30). */
+.qr { justify-self: start; background: #fff; line-height: 0; position: relative; z-index: 61; }
+.form .steps { margin: 0; }
+.panel-b .note + .btn { margin-top: 14px; }
+.chip.private { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 40%, var(--line)); }
+.mdesc .chip { margin-left: 0; }
+.secret code { font-size: 15px; letter-spacing: .05em; word-break: break-all; }
+
+/* --- the admin page --- */
+.inline { display: inline-flex; gap: 6px; align-items: center; margin: 2px 4px 2px 0; }
+.btn.small { padding: 4px 10px; font-size: 11px; gap: 4px; }
+button.chip { background: none; font-family: var(--mono); cursor: pointer; }
+button.chip:hover { border-color: var(--bad); color: var(--bad); }
+.chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
+select { font: 13px var(--mono); color: var(--ink); background: var(--well); border: 1px solid var(--line); padding: 4px 6px; }
+.checks { border: 1px solid var(--line); padding: 8px 12px 10px; margin: 0; display: grid; gap: 6px; }
+.checks legend { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); padding: 0 4px; }
+.form label.check, label.check { display: flex; gap: 8px; align-items: center; text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--ink); }
+.linkbox { margin: 0 0 22px; }
+.copyme { display: inline-block; margin-top: 6px; font-size: 14px; word-break: break-all; user-select: all; }
+.audit { margin-top: 22px; }
