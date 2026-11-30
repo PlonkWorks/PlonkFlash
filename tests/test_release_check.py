@@ -130,7 +130,8 @@ def test_the_outputs_go_to_github_output_without_tee(monkeypatch, tmp_path):
     out = tmp_path / "github_output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     assert release_check.main(["provenance", "--repo", "PlonkWave", "--run-id", str(RUN)], api=FakeApi(GOOD_RUN)) == 0
-    assert out.read_text() == f"head_sha={MAIN}\nartifact=release\n"
+    # app_key_secret is empty: PlonkWave's app carries no ESP-IDF signature, so the sign job gets no app key.
+    assert out.read_text() == f"head_sha={MAIN}\nartifact=release\napp_key_secret=\n"
 
 
 @pytest.mark.parametrize("artifacts, why", [
@@ -157,7 +158,7 @@ def test_the_command_line_refuses_odd_repo_names():
 
 def test_the_command_line_prints_outputs_for_github(capsys):
     assert release_check.main(["provenance", "--repo", "PlonkWave", "--run-id", str(RUN)], api=FakeApi(GOOD_RUN)) == 0
-    assert capsys.readouterr().out.splitlines() == [f"head_sha={MAIN}", "artifact=release"]
+    assert capsys.readouterr().out.splitlines() == [f"head_sha={MAIN}", "artifact=release", "app_key_secret="]
 
 
 # --- the manifest ------------------------------------------------------------------------------

@@ -107,6 +107,40 @@ answers **401** (a token is configured, and you didn't send it). **503** means t
 
 **Rotating it** is the same commands. Both places get the new token at once.
 
+## Projects whose app carries an ESP-IDF signature
+
+Some apps check every update's ESP-IDF signature themselves (`CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`,
+e.g. PlonkAdventure). Without secure boot, such an app trusts **only the key that signed itself**, so
+the image the flasher installs must carry that signature too, or the board refuses every later
+update (docs/PLAN.md, Update 4). PlonkFlash's sign job adds it.
+
+**What the release workflow uploads** (artifact `release`), instead of a factory image:
+
+| File | What |
+|---|---|
+| `<Name>-Launcher-<version>.bin` | the app, built **unsigned** (`CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n` in a CI-only overlay) |
+| `parts/bootloader.bin`, `parts/partition-table.bin`, `parts/ota_data_initial.bin` | the build's other images |
+| `layout.json` | where each goes, from the build's `flash_args`: `{"parts": [{"offset": "0x2000", "file": "bootloader.bin"}, …, {"offset": "0x20000", "file": "APP"}]}` |
+| `build-info.json` | as for any project |
+
+**No** `<Name>-factory-<version>.bin`: the check job refuses one, because PlonkFlash builds it.
+
+**What happens:**
+1. **check** (no keys) stages the build. The approver's table shows the **unsigned** app's and every
+   part's sha256, the layout, and which key will sign.
+2. **sign** (Aaron approves) runs `release_check.py finish`. It signs the app with the project's key
+   (`tools/esp_app_sign.py`, Espressif's V2 format, checked against the **committed** public key),
+   builds the factory image around it (it must end before `keep_clear_from`, e.g. PlonkAdventure's
+   `nvs` + `creds` at `0x630000`), then writes the manifest. It adds a second table with the final
+   files' sha256s. Then the manifest is signed as for any project.
+
+**Setup per project:**
+- `ci/projects.json`: `"app_signing": {"scheme": "esp-idf-v2", "pubkey": "keys/apps/<project>.pub.pem",
+  "secret": "<SECRET_NAME>", "keep_clear_from": "0x630000"}`
+- its public key committed at that path (the same as the firmware repo's)
+- the private key as `<SECRET_NAME>` in PlonkFlash's **`release`** environment. Only the sign job's
+  app-signing step gets it, and only for that project.
+
 ## Private projects: the release gate's status token
 
 A release gate builds a version only if it isn't published yet. For a public project it asks the

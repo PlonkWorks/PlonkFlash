@@ -19,6 +19,7 @@ running at `flash.plonk.lab` until it's retired.
 | `server/app/auth.py`, `accounts.py`, `account_pages.py` | Accounts: passwords, sessions, TOTP, CSRF, invites. How to use them: [`docs/ACCOUNTS.md`](docs/ACCOUNTS.md) |
 | `server/app/static/vendor/` | esp-web-tools, served from here instead of a CDN (with its licences) |
 | `plonkmanifest/` | The manifest's rules, shared by the server and `tools/plonk-release` so they can't disagree |
+| `tools/esp_app_sign.py` | Signs an ESP-IDF app (Secure Boot V2 format, ECDSA P-256) and builds a factory image around it, for projects whose app checks its updates (PlonkAdventure). Standard library + `openssl`, checked against Espressif's espsecure in the tests. |
 | `tools/plonk-release` | Makes, signs and checks manifests. Standard library + `openssl` only, so it's safe in the signing job. |
 | [`docs/MANIFEST.md`](docs/MANIFEST.md) | The signed release manifest: every field, the signature, what a device checks |
 | [`docs/KEYS.md`](docs/KEYS.md) | The two release keys, where each half lives, how to make and rotate them |

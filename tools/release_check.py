@@ -23,8 +23,20 @@ BEFORE anyone is asked to approve it, then writes the manifest that gets signed.
         never from the build), copies the two images beside it, and writes a summary table for
         the approver.
 
-Standard library only (plus tools/plonk-release): this runs next to the artifact of a build that
-ran third-party code, so it trusts nothing in that artifact beyond the two images it measures.
+    Projects whose app carries an ESP-IDF signature (projects.json "app_signing", e.g. PlonkAdventure;
+    docs/PLAN.md Update 4) can't have their manifest written yet: the images' final bytes only
+    exist once the app is signed. For them:
+
+    release_check.py manifest ...   (check job, no keys) STAGES instead: build-info.json, the
+        UNSIGNED app (<Name>-Launcher-<version>.bin), layout.json and parts/ are checked and copied,
+        with plan.json, and the approver sees the inputs' sha256s.
+    release_check.py finish --dir DIR --app-key-env VAR   (sign job, after Aaron's approval)
+        signs the app with the project's ESP-IDF key (tools/esp_app_sign.py), puts the factory
+        image together around it, then writes manifest.json, as for any other project.
+
+Standard library only (plus tools/plonk-release and tools/esp_app_sign.py): this runs next to the
+artifact of a build that ran third-party code, so it trusts nothing in that artifact beyond the
+files it measures.
 
 Environment: GH_TOKEN (Actions: read on the firmware repo), GITHUB_API_URL (default
 https://api.github.com), GITHUB_STEP_SUMMARY (where the approver's table goes, if set).
@@ -38,6 +50,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -48,6 +61,8 @@ OWNER = "PlonkWorks"
 RECENT_RUNS = 30   # how far back to look for the newest release build (release runs per main push)
 
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+import esp_app_sign  # noqa: E402
 from plonkmanifest import VERSION_RE, image_file_names  # noqa: E402
 
 
@@ -142,7 +157,10 @@ def check_provenance(api, repo: str, run_id: int) -> dict:
     need(len(found) == 1, f"it has no single artifact named {cfg['artifact']!r}")
     need(not found[0].get("expired"), "its artifact has expired: re-run the release workflow")
     return {"head_sha": run["head_sha"], "artifact": cfg["artifact"],
-            "title": (run.get("display_title") or "").strip()}
+            "title": (run.get("display_title") or "").strip(),
+            # The name of the "release" environment secret holding this project's ESP-IDF app
+            # signing key, or "" (sign.yml gives that one secret to the sign job, nothing else).
+            "app_key_secret": (cfg.get("app_signing") or {}).get("secret", "")}
 
 
 # --- the manifest ----------------------------------------------------------------------------
@@ -159,8 +177,8 @@ def need_regular_file(path: pathlib.Path):
         raise Refused(f"the artifact has no regular file {path.name}")
 
 
-def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, out: pathlib.Path) -> dict:
-    cfg = project_for(repo)
+def read_build_info(cfg: dict, images: pathlib.Path, head_sha: str) -> tuple[str, str]:
+    """build-info.json must agree with GitHub's own record. Returns (version, notes)."""
     need_regular_file(images / "build-info.json")
     info = json.loads((images / "build-info.json").read_text())
     if info.get("commit") != head_sha:
@@ -173,17 +191,19 @@ def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, 
     notes = info.get("notes", "")
     if not isinstance(notes, str):
         raise Refused("build-info.json notes must be text")
+    return version, notes
 
-    # The images must carry the release names (PlonkWave-factory-1.0.2.bin, ...), because those
-    # names end up in the signed URLs and on every downloaded file.
+
+def release_names(repo: str, cfg: dict, version: str) -> dict:
     try:
-        names = image_file_names(cfg.get("name"), cfg["project"], version)
+        return image_file_names(cfg.get("name"), cfg["project"], version)
     except ValueError as e:
         raise Refused(f"ci/projects.json {repo} \"name\": {e}")
-    ota, factory = images / names["ota"], images / names["factory"]
-    need_regular_file(ota)
-    need_regular_file(factory)
 
+
+def make_manifest(repo, cfg, run_id, head_sha, version, notes, ota: pathlib.Path, factory: pathlib.Path,
+                  out: pathlib.Path) -> dict:
+    """manifest.json in out/, with the two images beside it (the sign job signs out/ as a whole)."""
     out.mkdir(parents=True, exist_ok=True)
     argv = [sys.executable, str(TOOL), "make-manifest",
             f"--project={cfg['project']}", f"--version={version}",
@@ -197,11 +217,109 @@ def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, 
     if result.returncode != 0:
         raise Refused("plonk-release refused to make the manifest: " + result.stderr.strip())
     for image in (ota, factory):
-        shutil.copyfile(image, out / image.name)       # the sign job signs out/ as a whole
+        if image.parent.resolve() != out.resolve():
+            shutil.copyfile(image, out / image.name)
     return {"project": cfg["project"], "version": version, "chip": cfg["chip"], "board": cfg["board"],
             "commit": head_sha, "run_id": run_id, "notes": notes,
             "ota": (ota.name, ota.stat().st_size, sha256_of(ota)),
             "factory": (factory.name, factory.stat().st_size, sha256_of(factory))}
+
+
+def write_manifest(repo: str, run_id: int, head_sha: str, images: pathlib.Path, out: pathlib.Path) -> dict:
+    cfg = project_for(repo)
+    if cfg.get("app_signing"):
+        raise Refused(f"{repo}'s app must be signed first: use stage_app_signing, then finish")
+    version, notes = read_build_info(cfg, images, head_sha)
+
+    # The images must carry the release names (PlonkWave-factory-1.0.2.bin, ...), because those
+    # names end up in the signed URLs and on every downloaded file.
+    names = release_names(repo, cfg, version)
+    ota, factory = images / names["ota"], images / names["factory"]
+    need_regular_file(ota)
+    need_regular_file(factory)
+    return make_manifest(repo, cfg, run_id, head_sha, version, notes, ota, factory, out)
+
+
+# --- projects whose app carries an ESP-IDF signature (PLAN Update 4) ------------------------------
+def app_signing_of(repo: str, cfg: dict) -> dict:
+    signing = cfg.get("app_signing")
+    if not isinstance(signing, dict) or signing.get("scheme") != "esp-idf-v2":
+        raise Refused(f"ci/projects.json {repo}: app_signing must say scheme esp-idf-v2")
+    for field in ("pubkey", "secret", "keep_clear_from"):
+        if not isinstance(signing.get(field), str) or not signing[field]:
+            raise Refused(f"ci/projects.json {repo}: app_signing needs {field!r}")
+    if not (ROOT / signing["pubkey"]).is_file():
+        raise Refused(f"ci/projects.json {repo}: {signing['pubkey']} isn't committed")
+    return signing
+
+
+def stage_app_signing(repo: str, run_id: int, head_sha: str, images: pathlib.Path, out: pathlib.Path) -> dict:
+    """Check job: check and copy the UNSIGNED build into out/, with plan.json for `finish`."""
+    cfg = project_for(repo)
+    signing = app_signing_of(repo, cfg)
+    version, notes = read_build_info(cfg, images, head_sha)
+    names = release_names(repo, cfg, version)
+    if (images / names["factory"]).exists():
+        raise Refused(f"{names['factory']} is in the build, but for {repo} PlonkFlash makes the factory "
+                      "image itself, around the signed app: the release workflow must not ship one")
+    app = images / names["ota"]
+    need_regular_file(app)
+    need_regular_file(images / "layout.json")
+    try:
+        unsigned = app.read_bytes()
+        esp_app_sign.check_image_header(unsigned, cfg["chip"], "the app")
+        if esp_app_sign.has_signature_sector(unsigned):
+            raise Refused("the app is already signed: the release workflow must build it UNSIGNED")
+        layout = esp_app_sign.read_layout(str(images / "layout.json"))
+    except esp_app_sign.Refused as e:
+        raise Refused(str(e))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "unsigned").mkdir(exist_ok=True)
+    (out / "parts").mkdir(exist_ok=True)
+    shutil.copyfile(app, out / "unsigned" / app.name)
+    shutil.copyfile(images / "layout.json", out / "layout.json")
+    parts = []
+    for _, name in layout:
+        if name == esp_app_sign.APP:
+            continue
+        need_regular_file(images / "parts" / name)
+        shutil.copyfile(images / "parts" / name, out / "parts" / name)
+        parts.append((name, (out / "parts" / name).stat().st_size, sha256_of(out / "parts" / name)))
+    plan = {"repo": repo, "run_id": run_id, "commit": head_sha, "version": version, "notes": notes,
+            "names": names, "layout": [[f"{o:#x}", n] for o, n in layout]}
+    (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    return {"project": cfg["project"], "version": version, "chip": cfg["chip"], "board": cfg["board"],
+            "commit": head_sha, "run_id": run_id, "notes": notes, "key": signing["pubkey"],
+            "app": (app.name, len(unsigned), sha256_of(app)), "parts": parts,
+            "layout": ", ".join(f"{o:#x} {n}" for o, n in layout)}
+
+
+def finish_app_signing(out: pathlib.Path, key_env: str) -> dict:
+    """Sign job: sign the app, put the factory image together, write the manifest (all in out/)."""
+    plan = json.loads((out / "plan.json").read_text())
+    repo = plan["repo"]
+    cfg = project_for(repo)                     # from THIS checkout of main, not from plan.json
+    signing = app_signing_of(repo, cfg)
+    names = release_names(repo, cfg, plan["version"])
+    unsigned = (out / "unsigned" / names["ota"]).read_bytes()
+    pubkey = str(ROOT / signing["pubkey"])
+    try:
+        with tempfile.TemporaryDirectory(prefix="esp-key-") as private_dir:        # mode 700
+            key_file = esp_app_sign.key_file_from_env(key_env, private_dir)
+            signed = esp_app_sign.sign_app(unsigned, key_file, pubkey, cfg["chip"])
+        layout = esp_app_sign.read_layout(str(out / "layout.json"))
+        factory = esp_app_sign.merge(layout, str(out / "parts"), signed,
+                                     int(signing["keep_clear_from"], 16), cfg["chip"])
+    except esp_app_sign.Refused as e:
+        raise Refused(str(e))
+    (out / names["ota"]).write_bytes(signed)
+    (out / names["factory"]).write_bytes(factory)
+    for leftover in ("unsigned", "parts"):
+        shutil.rmtree(out / leftover)
+    for leftover in ("layout.json", "plan.json"):
+        (out / leftover).unlink()
+    return make_manifest(repo, cfg, plan["run_id"], plan["commit"], plan["version"], plan["notes"],
+                         out / names["ota"], out / names["factory"], out)
 
 
 def summary_markdown(repo: str, m: dict) -> str:
@@ -225,7 +343,49 @@ def summary_markdown(repo: str, m: dict) -> str:
     ]) + "\n"
 
 
+def staged_summary_markdown(repo: str, m: dict) -> str:
+    """What the approver sees for an app-signing project: the INPUTS, since the outputs only exist
+    after signing (the sign job adds a table of the final files)."""
+    rows = [f"| {name} | {size:,} bytes, sha256 `{digest}` |" for name, size, digest in m["parts"]]
+    return "\n".join([
+        f"## Sign {repo} {m['version']}?",
+        "",
+        "The build passed every provenance check. This project's app carries an **ESP-IDF signature**: "
+        "approving signs the app below with its key, builds the factory image around it from the parts "
+        "below, then signs the manifest.",
+        "",
+        "| | |", "|---|---|",
+        f"| Project | `{m['project']}` ({m['chip']} / {m['board']}) |",
+        f"| Version | **{m['version']}** |",
+        f"| Commit | [`{m['commit'][:7]}`](https://github.com/{OWNER}/{repo}/commit/{m['commit']}) |",
+        f"| Build run | [{m['run_id']}](https://github.com/{OWNER}/{repo}/actions/runs/{m['run_id']}) |",
+        f"| App (unsigned) {m['app'][0]} | {m['app'][1]:,} bytes, sha256 `{m['app'][2]}` |",
+        *rows,
+        f"| Layout | {m['layout']} |",
+        f"| App signing key | `{m['key']}` |",
+        f"| Notes | {m['notes'] or '(none)'} |",
+    ]) + "\n"
+
+
+def signed_summary_markdown(repo: str, m: dict) -> str:
+    return "\n".join([
+        f"## Signed {repo} {m['version']}: the final files",
+        "",
+        "| | |", "|---|---|",
+        f"| {m['factory'][0]} | {m['factory'][1]:,} bytes, sha256 `{m['factory'][2]}` |",
+        f"| {m['ota'][0]} | {m['ota'][1]:,} bytes, sha256 `{m['ota'][2]}` |",
+    ]) + "\n"
+
+
 # --- command line ----------------------------------------------------------------------------
+def write_summary(text: str) -> None:
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(text)
+    print(text)
+
+
 def main(argv=None, api=None):
     p = argparse.ArgumentParser(prog="release_check.py")
     sub = p.add_subparsers(dest="command", required=True)
@@ -238,14 +398,22 @@ def main(argv=None, api=None):
     man.add_argument("--head-sha", required=True)
     man.add_argument("--images", required=True, type=pathlib.Path)
     man.add_argument("--out", required=True, type=pathlib.Path)
+    fin = sub.add_parser("finish")
+    fin.add_argument("--dir", required=True, type=pathlib.Path)
+    fin.add_argument("--app-key-env", required=True)
     args = p.parse_args(argv)
     try:
+        if args.command == "finish":
+            facts = finish_app_signing(args.dir, args.app_key_env)
+            write_summary(signed_summary_markdown(facts["project"], facts))
+            return 0
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.repo):
             raise Refused(f"{args.repo!r} isn't a repo name")
         if args.command == "provenance":
             api = api or Api(os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_API_URL", "https://api.github.com"))
             facts = check_provenance(api, args.repo, args.run_id)
-            lines = [f"head_sha={facts['head_sha']}", f"artifact={facts['artifact']}"]
+            lines = [f"head_sha={facts['head_sha']}", f"artifact={facts['artifact']}",
+                     f"app_key_secret={facts['app_key_secret']}"]
             print("\n".join(lines))
             # Write the step outputs ourselves: piping into `tee` would hide a failure here.
             out = os.environ.get("GITHUB_OUTPUT")
@@ -255,13 +423,12 @@ def main(argv=None, api=None):
         else:
             if not re.fullmatch(r"[0-9a-f]{40}", args.head_sha):
                 raise Refused("--head-sha must be a full commit id")
-            facts = write_manifest(args.repo, args.run_id, args.head_sha, args.images, args.out)
-            text = summary_markdown(args.repo, facts)
-            summary = os.environ.get("GITHUB_STEP_SUMMARY")
-            if summary:
-                with open(summary, "a") as f:
-                    f.write(text)
-            print(text)
+            if project_for(args.repo).get("app_signing"):
+                facts = stage_app_signing(args.repo, args.run_id, args.head_sha, args.images, args.out)
+                write_summary(staged_summary_markdown(args.repo, facts))
+            else:
+                facts = write_manifest(args.repo, args.run_id, args.head_sha, args.images, args.out)
+                write_summary(summary_markdown(args.repo, facts))
         return 0
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)

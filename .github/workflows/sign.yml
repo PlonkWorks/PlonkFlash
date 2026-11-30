@@ -18,6 +18,11 @@ name: sign
 #   sign     environment "release" (main only, AARON APPROVES): the signing key. Runs only our
 #            own stdlib Python + openssl. No cache. Checks its own signature against the COMMITTED
 #            public key, and the image hashes against the manifest.
+#            For a project whose app carries an ESP-IDF signature (ci/projects.json "app_signing",
+#            e.g. PlonkAdventure; docs/PLAN.md Update 4), it first signs the app with THAT project's
+#            key (one more secret in "release", named in projects.json), builds the factory image
+#            around it and writes the manifest (tools/release_check.py finish). Same rules: our own
+#            stdlib Python + openssl only, and the app key is checked against its COMMITTED public key.
 #   publish  environment "publish" (main only): the publish token. curl only.
 #
 # Every secret lives in an environment limited to main. workflow_dispatch can run this file from
@@ -59,6 +64,9 @@ jobs:
     environment: check
     outputs:
       head_sha: ${{ steps.provenance.outputs.head_sha }}
+      # The name (never the value) of this project's app-signing secret, from projects.json on
+      # main; empty for projects like PlonkWave whose app isn't ESP-IDF-signed.
+      app_key_secret: ${{ steps.provenance.outputs.app_key_secret }}
     steps:
       - name: Checkout (main)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,6 +98,8 @@ jobs:
           HEAD_SHA: ${{ steps.provenance.outputs.head_sha }}
         # Writes to-sign/manifest.json and copies the two images (PlonkWave-factory-1.0.2.bin,
         # PlonkWave-Launcher-1.0.2.bin) beside it, refusing a build that doesn't use those names.
+        # An app-signing project is STAGED instead (unsigned app, parts, layout): the approver
+        # sees those inputs, and the sign job makes the final images and the manifest.
         run: |
           python3 tools/release_check.py manifest --repo "$REPO" --run-id "$RUN_ID" \
               --head-sha "$HEAD_SHA" --images build --out to-sign
@@ -117,6 +127,14 @@ jobs:
         with:
           name: to-sign
           path: to-sign
+
+      # Only for projects whose app carries an ESP-IDF signature. Only this step gets that one
+      # key (secrets[...] picks the secret projects.json names, on main); the build never sees it.
+      - name: Sign the app with its ESP-IDF key, build the factory image, write the manifest
+        if: needs.check.outputs.app_key_secret != ''
+        env:
+          APP_SIGNING_KEY: ${{ secrets[needs.check.outputs.app_key_secret] }}
+        run: python3 tools/release_check.py finish --dir to-sign --app-key-env APP_SIGNING_KEY
 
       - name: Sign, then check the signature and both images against the committed key
         env:
@@ -163,11 +181,19 @@ jobs:
           echo "PlonkFlash answered $code: $(cat response.json)"
           [ "$code" = 201 ] || [ "$code" = 200 ]
 
+      # From the server's own answer to the publish, which says what it stored and what "stable"
+      # now is. (It used to read webflash.json, which a PRIVATE project answers with 404 to an
+      # anonymous request: docs/PLAN.md Update 4.)
       - name: It's live
         run: |
-          version=$(python3 -c 'import json; print(json.load(open("signed/manifest.json"))["version"])')
-          project=$(python3 -c 'import json; print(json.load(open("signed/manifest.json"))["project"])')
-          live=$(curl -fsS "https://flash.plonklab.com/p/$project/webflash.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-          echo "flash.plonklab.com now offers $project $live"
-          [ "$live" = "$version" ]
-          echo "### Published $project $version: https://flash.plonklab.com/p/$project" >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          import json, os
+          manifest = json.load(open("signed/manifest.json"))
+          answer = json.load(open("response.json"))
+          project, version = manifest["project"], manifest["version"]
+          print(f"PlonkFlash stored {answer.get('project')} {answer.get('version')}; stable is now {answer.get('stable')}")
+          assert (answer.get("project"), answer.get("version"), answer.get("stable")) == (project, version, version), \
+              "the server's answer doesn't say this release is the current one"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"### Published {project} {version}: https://flash.plonklab.com/p/{project}\n")
+          PY
