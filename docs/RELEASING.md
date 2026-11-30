@@ -169,7 +169,8 @@ versions of that one project are out. `token list` shows them all, and `token re
 
 ## Adding a firmware repo
 
-That's the onboarding skill (step 4e). In short:
+That's the onboarding skill (step 4e): [`docs/onboarding-skill/SKILL.md`](onboarding-skill/SKILL.md), installed as Kate's
+`plonkflash-onboarding` skill (the two are kept identical; edit here, then copy). In short:
 - the repo gets a `release.yml` like PlonkWave's, whose artifact holds
   `<Name>-factory-<version>.bin`, `<Name>-Launcher-<version>.bin` and `build-info.json`;
 - and PlonkWave's `tools/release_gate.sh`: build whenever `VERSION` **isn't published yet**
