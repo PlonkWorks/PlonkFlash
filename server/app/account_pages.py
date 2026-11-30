@@ -14,6 +14,7 @@ invite forms have no session yet: the Origin check in main.py covers them, and t
 secret token does too.
 """
 import urllib.parse
+from urllib.parse import urlparse
 
 import segno
 from fastapi import APIRouter, Form, Request
@@ -36,17 +37,21 @@ def router(site) -> APIRouter:
         `via`, go there first and carry `next` along (the TOTP step).
 
         `next` comes from the visitor, so it's checked RIGHT HERE, in front of the redirect,
-        and anything that isn't a plain path on this site becomes "/". (auth.safe_next has the
-        why. The check is repeated inline, not called, because CodeQL's open-redirect rule only
-        sees a guard that sits in the same function as the redirect: PR #20.)"""
-        if (auth.NEXT_RE.fullmatch(next)
-                and not urllib.parse.urlsplit(next).netloc and not urllib.parse.urlsplit(next).scheme):
-            target = next
-        else:
-            target = "/"
-        if via is not None:
-            target = f"{via}?next={urllib.parse.quote(target, safe='/')}"
-        return RedirectResponse(target, status_code=303)
+        and anything that isn't a plain path on this site becomes "/". auth.safe_next explains
+        why each rule is there.
+
+        The shape follows CodeQL's own recommended fix for its open-redirect rule, step for step
+        (PR #20): its checker only accepts a guard in the same function as the redirect, with
+        backslashes removed first and urlparse's netloc and scheme both empty. Our allowlist
+        refuses backslashes anyway, so the replace() changes nothing we'd accept."""
+        target = next.replace("\\", "")
+        if not urlparse(target).netloc and not urlparse(target).scheme and auth.NEXT_RE.fullmatch(target):
+            # A path on this site. The redirect is made INSIDE this branch: a guard only covers
+            # what happens under it.
+            if via is not None:
+                return RedirectResponse(f"{via}?next={urllib.parse.quote(target, safe='/')}", status_code=303)
+            return RedirectResponse(target, status_code=303)
+        return RedirectResponse(via or "/", status_code=303)      # anything else: start from the top
 
     def need_login(path: str) -> RedirectResponse:
         """`path` is always one of this file's own constants ("/account", ...)."""
