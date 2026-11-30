@@ -10,6 +10,7 @@
       <span class="chip tag">{{ project.chip }}</span>
       <span class="chip">{{ project.board }}</span>
       {% if stable %}<span class="chip good">v{{ stable.version }}</span>{% endif %}
+      {% if project.visibility == "private" %}<span class="chip private" title="Only accounts given this project can see it">private</span>{% endif %}
     </div>
     <h1 class="post-title">{{ project.name }}</h1>
     {% if project.description %}<p class="intro">{{ project.description }}</p>{% endif %}
