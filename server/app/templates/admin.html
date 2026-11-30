@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Admin · PLONKFLASH{% endblock %}
+{% macro token() %}<input type="hidden" name="csrf_token" value="{{ csrf }}">{% endmacro %}
+{% block main %}
+  <section class="post-head"><div class="wrap">
+    <div class="post-meta"><span class="chip tag">admin</span></div>
+    <h1 class="post-title">Admin</h1>
+    <p class="intro">Invites, people, and who sees which private project. Every change here lands in the audit log at the bottom.</p>
+  </div></section>
+
+  <section class="sec tight"><div class="wrap">
+    {% if message %}<p class="okmsg" role="status">{{ message }}</p>{% endif %}
+    {% if error %}<p class="alert spaced" role="alert">{{ error }}</p>{% endif %}
+    {% if link %}
+    <div class="now linkbox">
+      <span class="dim">▸ THE LINK · works once, until {{ link.expires[:16]|replace("T", " ") }} UTC</span><br>
+      <code class="copyme">{{ link.url }}</code>
+    </div>
+    {% endif %}
+
+    <div class="cols">
+    <div>
+      <!-- people -->
+      <div class="panel">
+        <div class="panel-h">▚ PEOPLE<span class="rule" aria-hidden="true">════════════════════════════════════════</span>[ {{ people|length }} ]</div>
+        {% if people %}
+        <table class="releases">
+          <thead><tr><th>Name</th><th>Private projects</th><th>Account</th></tr></thead>
+          <tbody>
+          {% for u in people %}
+            <tr>
+              <td><strong>{{ u.name }}</strong><br>
+                {% if u.is_admin %}<span class="chip tag">admin</span>{% endif %}
+                {% if u.has_totp %}<span class="chip good">TOTP</span>{% endif %}
+                {% if u.disabled %}<span class="chip bad">off</span>{% endif %}
+                {% if not u.has_password %}<span class="chip">reset pending</span>{% endif %}
+              </td>
+              <td>
+                {% for pid in u.projects %}
+                <form method="post" action="/admin/grant" class="inline">{{ token() }}
+                  <input type="hidden" name="user" value="{{ u.name }}"><input type="hidden" name="project" value="{{ pid }}">
+                  <button class="chip private" name="change" value="remove" title="Take {{ pid }} away from {{ u.name }}">{{ pid }} ✕</button>
+                </form>
+                {% endfor %}
+                {% set missing = private_ids | reject("in", u.projects) | list %}
+                {% if missing and not u.is_admin %}
+                <form method="post" action="/admin/grant" class="inline">{{ token() }}
+                  <input type="hidden" name="user" value="{{ u.name }}">
+                  <select name="project" aria-label="Project to give {{ u.name }}">
+                    {% for pid in missing %}<option>{{ pid }}</option>{% endfor %}
+                  </select>
+                  <button class="btn small" name="change" value="add">+ give</button>
+                </form>
+                {% elif u.is_admin %}<span class="dim">sees everything</span>{% endif %}
+              </td>
+              <td>
+                {% if u.name != me.name %}
+                <form method="post" action="/admin/user/{{ u.name }}/switch" class="inline">{{ token() }}
+                  {% if u.disabled %}<button class="btn small" name="to" value="on">switch on</button>
+                  {% else %}<button class="btn small" name="to" value="off">switch off</button>{% endif %}
+                </form>
+                <form method="post" action="/admin/user/{{ u.name }}/reset" class="inline">{{ token() }}
+                  <button class="btn small" title="Password and TOTP off now; makes a reset link">reset</button>
+                </form>
+                {% else %}<span class="dim">you</span>{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        {% else %}<p class="empty">No accounts yet.</p>{% endif %}
+      </div>
+
+      <!-- projects -->
+      <div class="panel">
+        <div class="panel-h">▚ PROJECTS<span class="rule" aria-hidden="true">══════════════════════════════════════</span>[ {{ projects|length }} ]</div>
+        {% if projects %}
+        <table class="releases">
+          <thead><tr><th>Project</th><th>Current</th><th>Who sees it</th></tr></thead>
+          <tbody>
+          {% for p in projects %}
+            <tr>
+              <td><a href="/p/{{ p.id }}">{{ p.name }}</a><br><span class="dim">{{ p.board }} · {{ p.chip }}</span></td>
+              <td>{% if p.stable_version %}v{{ p.stable_version }}{% else %}<span class="dim">no release</span>{% endif %}</td>
+              <td>
+                <form method="post" action="/admin/project/{{ p.id }}/visibility" class="inline">{{ token() }}
+                  {% if p.visibility == "private" %}<span class="chip private">private</span>
+                  <button class="btn small" name="visibility" value="public">make public</button>
+                  {% else %}<span class="chip good">public</span>
+                  <button class="btn small" name="visibility" value="private">make private</button>{% endif %}
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        {% else %}<p class="empty">No projects. Add them with the command-line tool (they need a chip and board).</p>{% endif %}
+      </div>
+    </div>
+
+    <aside>
+      <!-- invite -->
+      <div class="panel">
+        <div class="panel-h">▚ INVITE<span class="rule" aria-hidden="true">══════════</span></div>
+        <form class="panel-b form" method="post" action="/admin/invite">{{ token() }}
+          <label>Name they'll log in with <input name="name" autocapitalize="none" spellcheck="false" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{1,31}" required></label>
+          {% if private_ids %}
+          <fieldset class="checks"><legend>Private projects</legend>
+            {% for pid in private_ids %}<label class="check"><input type="checkbox" name="projects" value="{{ pid }}"> {{ pid }}</label>{% endfor %}
+          </fieldset>
+          {% endif %}
+          <label class="check"><input type="checkbox" name="admin" value="yes"> Admin (needs TOTP to act)</label>
+          <button class="btn">▸ Make the link</button>
+          <p class="note">Works once, for 7 days. The site sends no email: you send the link.</p>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h">▚ OPEN LINKS<span class="rule" aria-hidden="true">══════</span>[ {{ invites|length }} ]</div>
+        <div class="panel-b">
+          {% for i in invites %}
+          <div class="kv">
+            <span class="k">#{{ i.id }} {{ i.kind }} · {{ i.name }}{% if i.is_admin %} · admin{% endif %}<br><span class="dim">until {{ i.expires[:16]|replace("T", " ") }}</span></span>
+            <form method="post" action="/admin/invite/{{ i.id }}/revoke" class="inline">{{ token() }}<button class="btn small">revoke</button></form>
+          </div>
+          {% else %}<p class="note">None open.</p>{% endfor %}
+        </div>
+      </div>
+    </aside>
+    </div>
+
+    <!-- audit -->
+    <div class="panel audit">
+      <div class="panel-h">▚ AUDIT LOG<span class="rule" aria-hidden="true">══════════════════════════════════════════════════</span>[ LAST {{ audit|length }} ]</div>
+      <table class="releases">
+        <tbody>
+        {% for a in audit %}
+          <tr><td class="dim">{{ a.at|replace("T", " ")|replace("Z", "") }}</td><td>{{ a.who }}</td><td>{{ a.what }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div></section>
+{% endblock %}

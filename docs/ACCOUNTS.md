@@ -19,6 +19,17 @@ someone is locked out. The code is in `server/app/`: `access.py` (the rule), `au
 - Logged out, a private project answers like one that doesn't exist, so its name isn't given away.
 - An admin account acts as admin **only once TOTP is on**. Until then it sees what a friend sees.
 
+## The admin page: `/admin`
+
+Everything below except adding projects can also be done at **flash.plonklab.com/admin**:
+invite (with private projects ticked), give or take projects, make a project public or private,
+switch accounts off and on, make reset links, revoke open links, and read the audit log. It
+needs your admin account **with TOTP on**. A link it makes is shown **once**, on the page that
+answers, so copy it then.
+
+Your own account can't be switched off or reset from the page (one wrong tap would lock you out
+of the page you'd need to undo it). Use the command-line tool for that.
+
 ## The command-line tool, on grendle
 
 ```bash
@@ -95,18 +106,18 @@ name is logged as `?`, so nobody can forge a line by typing one. The file starts
 app starts, and rolls over to `auth.log.1` at 1 MB. The fail2ban jail itself lives in
 plonklab-ops.
 
-## Deploying 4c: the database upgrade
+## Deploying: database upgrades
 
-The first start of a 4c server upgrades the database from **v1 to v2** by itself, in one
-transaction. It only adds tables; every release stays as it is. **But a pre-4c server refuses a
-v2 database**, so after this deploy, `--rollback-app` on its own would leave the site down. Before
-deploying, take a copy, from inside the running container (grendle has no `sqlite3` command):
+A server version with a new database schema upgrades the database by itself on its first start,
+in one transaction (4c: **v1 → v2**; it only adds tables, every release stays). An older server
+**refuses a newer database** ("roll forward, not back").
 
-```bash
-sudo docker exec plonkflash python -c "import sqlite3; \
-  sqlite3.connect('/data/plonkflash.sqlite3').backup(sqlite3.connect('/data/pre-4c.sqlite3'))"
-```
+grendle's install script (plonklab-ops `tools/grendle/plonkflash-install-*.sh`, since
+plonklab-ops #58) handles both directions, with nothing to do by hand:
 
-To roll back: stop the app, put `pre-4c.sqlite3` back as `plonkflash.sqlite3`, **delete
-`plonkflash.sqlite3-wal` and `plonkflash.sqlite3-shm`** (SQLite would otherwise replay the new
-server's last writes onto the old file), then `--rollback-app`.
+- **Deploy:** before the new code starts, it copies the database to
+  `~/apps/plonkflash/db-copies/before-<commit>.sqlite3` (root-only).
+- **`--rollback-app`:** if the deploy being undone upgraded the schema, it puts that copy back
+  and keeps the newer database as `db-copies/rolled-back-<time>.sqlite3`. Anything written since
+  the deploy (accounts, invites, releases) is only in the kept one. Same schema: the database is
+  left alone.

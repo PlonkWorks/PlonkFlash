@@ -19,6 +19,9 @@
       <a href="/" class="wordmark">PLONKFLASH</a>
       <nav class="navlinks" aria-label="Site">
         <a href="/" class="navlink{% if request.url.path == '/' %} active{% endif %}">Firmware</a>
+        {% if is_admin %}
+        <a href="/admin" class="navlink{% if request.url.path.startswith('/admin') %} active{% endif %}">Admin</a>
+        {% endif %}
         {% if me %}
         <a href="/account" class="navlink{% if request.url.path.startswith('/account') %} active{% endif %}">{{ me.name }}</a>
         <form method="post" action="/logout" class="navform">

@@ -10,6 +10,7 @@ ota.plonklab.com.
     POST /api/v1/publish                        CI's publish job (token + signed release)
     GET  /healthz                               for Hermod's monitoring
     /login, /logout, /invite/<token>, /account  accounts: see account_pages.py
+    /admin                                      invites, people, grants, visibility: admin_pages.py
 
 Who may see a project (public, or private + granted) is decided in ONE place, access.py. Every
 route above that names a project asks it, so a private project can't leak through a side door.
@@ -28,7 +29,7 @@ from fastapi.templating import Jinja2Templates
 from plonkmanifest import VERSION_RE
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import access, account_pages, auth, config, db, store
+from app import access, account_pages, admin_pages, auth, config, db, store
 from app.publish import PublishError, Upload, publish
 from app.signing import load_trusted_keys
 
@@ -99,6 +100,7 @@ class Site:
         full = session if session is not None and not session.needs_totp else None
         return self.templates.TemplateResponse(request, template, {
             **context, "me": full.user if full else None, "csrf": session.csrf_token if session else "",
+            "is_admin": full is not None and full.is_admin,
         }, status_code=status_code)
 
 
@@ -285,4 +287,5 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     app.include_router(account_pages.router(site))
+    app.include_router(admin_pages.router(site))
     return app
