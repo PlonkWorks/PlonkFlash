@@ -1,0 +1,7 @@
+# Code owners: whose approval a pull request needs before it can be merged.
+#
+# The "Aaron approves" ruleset on main and develop requires an approval from a code
+# owner. This one line makes Aaron (plonklab) the owner of every file, so only his
+# approval counts. Anyone else, bots included, can still leave reviews and comments,
+# but those don't unlock the merge button.
+*   @plonklab
